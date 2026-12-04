@@ -27,6 +27,11 @@ COPY --from=deps /usr/local/bin /usr/local/bin
 COPY --chown=app:app app ./app
 COPY --chown=app:app alembic ./alembic
 COPY --chown=app:app alembic.ini .
+COPY --chown=app:app scripts ./scripts
+
+# Writable folders for the revenue page job, which runs from this same image
+# as a separate container. Volumes mounted here inherit this ownership.
+RUN mkdir -p /revenue/out /revenue/cache && chown -R app:app /revenue
 
 USER app
 
