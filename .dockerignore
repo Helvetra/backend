@@ -1,0 +1,17 @@
+# Keep secrets, local tooling and build leftovers out of the image build
+# context. The image only needs the files the Dockerfile copies by name.
+.git
+.github
+.env
+.env.*
+.venv
+venv
+__pycache__
+*.pyc
+*.egg-info
+.pytest_cache
+.ruff_cache
+.coverage
+.revenue_cache
+.DS_Store
+tests
