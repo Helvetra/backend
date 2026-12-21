@@ -20,6 +20,7 @@ from app.models.subscription import (
     SubscriptionTier,
     UsagePeriod,
 )
+from app.models.user import User
 
 
 @dataclass
@@ -37,19 +38,51 @@ class UsageStatus:
     period_end: datetime | None
 
 
-async def get_or_create_subscription(
-    db: AsyncSession,
-    user_id: uuid.UUID,
-    product: SubscriptionProduct = SubscriptionProduct.CONSUMER,
-) -> Subscription:
-    """Get existing subscription or create a default one for the given product."""
+@dataclass
+class UsageReservation:
+    """Characters set aside for one translation, and where they were taken from."""
+
+    granted: bool
+    from_period: int
+    from_credits: int
+    status: UsageStatus
+
+
+async def _lock_user(db: AsyncSession, user_id: uuid.UUID) -> None:
+    """
+    Hold the user's row until the transaction ends. Everything that creates or
+    charges the user's subscription and usage rows goes through this lock, so
+    parallel requests cannot create duplicates or overwrite each other.
+    """
+    await db.execute(select(User.id).where(User.id == user_id).with_for_update())
+
+
+async def _find_subscription(
+    db: AsyncSession, user_id: uuid.UUID, product: SubscriptionProduct
+) -> Subscription | None:
+    """Look up the user's subscription for one product."""
     result = await db.execute(
         select(Subscription).where(
             Subscription.user_id == user_id,
             Subscription.product == product,
         )
     )
-    subscription = result.scalar_one_or_none()
+    return result.scalar_one_or_none()
+
+
+async def get_or_create_subscription(
+    db: AsyncSession,
+    user_id: uuid.UUID,
+    product: SubscriptionProduct = SubscriptionProduct.CONSUMER,
+) -> Subscription:
+    """Get existing subscription or create a default one for the given product."""
+    subscription = await _find_subscription(db, user_id, product)
+
+    if subscription is None:
+        # Two first requests can arrive together: create under the user lock
+        # and look again, so only one of them inserts the row.
+        await _lock_user(db, user_id)
+        subscription = await _find_subscription(db, user_id, product)
 
     if subscription is None:
         default_tier = (
@@ -86,6 +119,12 @@ async def get_or_create_usage_period(
 ) -> UsagePeriod:
     """Get current usage period or create one for the current month."""
     period = await get_current_usage_period(db, user_id)
+
+    if period is None:
+        # Same as for subscriptions: a duplicate period row would make every
+        # later lookup fail for the rest of the month.
+        await _lock_user(db, user_id)
+        period = await get_current_usage_period(db, user_id)
 
     if period is None:
         now = datetime.now(timezone.utc)
@@ -150,41 +189,88 @@ async def get_usage_status(db: AsyncSession, user_id: uuid.UUID) -> UsageStatus:
     )
 
 
-async def record_usage(db: AsyncSession, user_id: uuid.UUID, characters: int) -> UsageStatus:
+async def _lock_usage_rows(
+    db: AsyncSession, user_id: uuid.UUID
+) -> tuple[UsagePeriod, CreditBalance | None]:
     """
-    Record character usage, consuming from period allowance first, then credits.
-    Returns updated usage status.
+    Load the user's usage period and credit balance with row locks held until
+    the transaction ends, so concurrent requests see each other's usage.
     """
+    await _lock_user(db, user_id)
     subscription = await get_or_create_subscription(db, user_id)
     period = await get_or_create_usage_period(db, user_id, subscription.tier)
+    # Re-read under lock: the row loaded above may already be stale if another
+    # request of the same user charged it in the meantime.
+    period = (
+        await db.execute(
+            select(UsagePeriod)
+            .where(UsagePeriod.id == period.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    balance = (
+        await db.execute(
+            select(CreditBalance)
+            .where(CreditBalance.user_id == user_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    return period, balance
 
-    remaining_in_period = period.characters_limit - period.characters_used
 
-    if characters <= remaining_in_period:
-        # Fully covered by period allowance
-        period.characters_used += characters
-    else:
-        # Use remaining period allowance, then credits
-        characters_from_credits = characters - remaining_in_period
-        period.characters_used = period.characters_limit
+async def reserve_usage(db: AsyncSession, user_id: uuid.UUID, characters: int) -> UsageReservation:
+    """
+    Set characters aside for one translation before it runs, taking from the
+    period allowance first, then from credits. Commits, so the reservation is
+    visible to the user's other requests while the translation is in flight.
+    Not granted when neither allowance nor credits are left.
+    """
+    period, balance = await _lock_usage_rows(db, user_id)
+    credits = balance.balance if balance else 0
+    remaining = max(0, period.characters_limit - period.characters_used)
 
-        # Deduct from credits
-        result = await db.execute(select(CreditBalance).where(CreditBalance.user_id == user_id))
-        balance = result.scalar_one_or_none()
+    if remaining <= 0 and credits <= 0:
+        usage = await get_usage_status(db, user_id)
+        await db.rollback()
+        return UsageReservation(granted=False, from_period=0, from_credits=0, status=usage)
 
-        if balance and balance.balance >= characters_from_credits:
-            balance.balance -= characters_from_credits
-
-            # Log credit usage
-            transaction = CreditTransaction(
-                user_id=user_id,
-                amount=-characters_from_credits,
-                transaction_type="usage",
-            )
-            db.add(transaction)
+    # A request larger than what is left is still served: it takes whatever
+    # allowance and credits remain. The next request finds nothing left.
+    from_period = min(characters, remaining)
+    from_credits = min(characters - from_period, credits)
+    period.characters_used += from_period
+    if from_credits > 0:
+        balance.balance -= from_credits
+        db.add(
+            CreditTransaction(user_id=user_id, amount=-from_credits, transaction_type="usage")
+        )
 
     await db.flush()
-    return await get_usage_status(db, user_id)
+    usage = await get_usage_status(db, user_id)
+    await db.commit()
+    return UsageReservation(
+        granted=True, from_period=from_period, from_credits=from_credits, status=usage
+    )
+
+
+async def release_usage(
+    db: AsyncSession, user_id: uuid.UUID, reservation: UsageReservation
+) -> None:
+    """Give reserved characters back after a translation that did not succeed."""
+    if not reservation.granted or (reservation.from_period == 0 and reservation.from_credits == 0):
+        return
+    period, balance = await _lock_usage_rows(db, user_id)
+    period.characters_used = max(0, period.characters_used - reservation.from_period)
+    if reservation.from_credits > 0 and balance is not None:
+        balance.balance += reservation.from_credits
+        db.add(
+            CreditTransaction(
+                user_id=user_id, amount=reservation.from_credits, transaction_type="refund"
+            )
+        )
+    await db.commit()
 
 
 async def add_credits(

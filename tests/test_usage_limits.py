@@ -69,11 +69,13 @@ def patch_subscription(status: SimpleNamespace):
             return_value=free,
         ),
         patch(
-            "app.api.routes.translate.get_usage_status",
+            "app.api.routes.translate.reserve_usage",
             new_callable=AsyncMock,
-            return_value=status,
+            return_value=SimpleNamespace(
+                granted=status.can_translate, from_period=5, from_credits=0, status=status
+            ),
         ),
-        patch("app.api.routes.translate.record_usage", new_callable=AsyncMock),
+        patch("app.api.translation_errors.release_usage", new_callable=AsyncMock),
     )
 
 
@@ -88,8 +90,8 @@ class TestMonthlyQuotaForSignedInUsers:
         self, client, user, httpx_mock: HTTPXMock, path, body
     ):
         """A user at 100% of the quota gets 429 and Apertus is never called."""
-        sub, usage, record = patch_subscription(usage_status(20_000, 20_000))
-        with sub, usage, record as recorded:
+        sub, reserve, release = patch_subscription(usage_status(20_000, 20_000))
+        with sub, reserve, release as released:
             response = client.post(path, json=body)
 
         assert response.status_code == 429
@@ -97,28 +99,29 @@ class TestMonthlyQuotaForSignedInUsers:
         assert error["code"] == "USAGE_LIMIT_EXCEEDED"
         assert error["characters_limit"] == 20_000
         assert httpx_mock.get_requests() == []
-        recorded.assert_not_awaited()
+        released.assert_not_awaited()
 
     def test_quota_left_translates_and_records_usage(
         self, client, user, httpx_mock: HTTPXMock
     ):
-        """A user with quota left is translated and charged as before."""
+        """A user with quota left is translated, and the reserved characters stay charged."""
         httpx_mock.add_response(json={"choices": [{"message": {"content": "Bonjour"}}]})
-        sub, usage, record = patch_subscription(usage_status(1_000, 20_000))
-        with sub, usage, record as recorded:
+        sub, reserve, release = patch_subscription(usage_status(1_000, 20_000))
+        with sub, reserve as reserved, release as released:
             response = client.post("/api/v1/translate", json=TRANSLATE_BODY)
 
         assert response.status_code == 200
         assert response.json()["data"]["translation"] == "Bonjour"
-        recorded.assert_awaited_once()
+        reserved.assert_awaited_once()
+        released.assert_not_awaited()
 
     def test_credits_allow_translation_past_the_period_limit(
         self, client, user, httpx_mock: HTTPXMock
     ):
         """Purchased credits still let a user translate once the period is used up."""
         httpx_mock.add_response(json={"choices": [{"message": {"content": "Bonjour"}}]})
-        sub, usage, record = patch_subscription(usage_status(20_000, 20_000, credits=500))
-        with sub, usage, record:
+        sub, reserve, release = patch_subscription(usage_status(20_000, 20_000, credits=500))
+        with sub, reserve, release:
             response = client.post("/api/v1/translate", json=TRANSLATE_BODY)
 
         assert response.status_code == 200

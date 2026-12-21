@@ -800,12 +800,12 @@ class TestPaidTierLengths:
                     return_value=fake_subscription,
                 ),
                 patch(
-                    "app.api.routes.translate.get_usage_status",
+                    "app.api.routes.translate.reserve_usage",
                     new_callable=AsyncMock,
-                    return_value=MagicMock(can_translate=True),
+                    return_value=MagicMock(granted=True),
                 ),
                 patch(
-                    "app.api.routes.translate.record_usage",
+                    "app.api.translation_errors.release_usage",
                     new_callable=AsyncMock,
                 ),
             ):

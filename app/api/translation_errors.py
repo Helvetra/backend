@@ -4,11 +4,15 @@ Turns translation failures into the structured HTTP errors that every
 translation endpoint returns, so clients see the same codes everywhere.
 """
 
+import asyncio
 import logging
+import uuid
 
 import httpx
 from fastapi import HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.subscription import UsageReservation, release_usage
 from app.services.translation import (
     TranslationIncompleteError,
     TranslationTimeoutError,
@@ -105,3 +109,22 @@ def _upstream_unavailable(e: httpx.HTTPError) -> HTTPException:
             ),
         },
     )
+
+
+async def translate_reserved_or_http_error(
+    coro,
+    db: AsyncSession,
+    user_id: uuid.UUID | None,
+    reservation: UsageReservation | None,
+):
+    """
+    Run a translation whose characters were reserved up front. A translation
+    that fails for any reason, including a client that disconnects, gives the
+    characters back, so only successful translations are charged.
+    """
+    try:
+        return await translate_or_http_error(coro)
+    except BaseException:
+        if user_id is not None and reservation is not None:
+            await asyncio.shield(release_usage(db, user_id, reservation))
+        raise

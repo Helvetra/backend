@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_current_user_from_api_key
-from app.api.translation_errors import translate_or_http_error
+from app.api.translation_errors import translate_reserved_or_http_error
 from app.core.database import get_db
 from app.core.tiers import Tier, get_tier_config
 from app.models.api_key import ApiKey
@@ -22,7 +22,11 @@ from app.services.stripe_b2b import (
     generate_meter_idempotency_key,
     report_translation_meter_event,
 )
-from app.services.subscription import get_or_create_subscription, get_usage_status, record_usage
+from app.services.subscription import (
+    get_or_create_subscription,
+    get_usage_status,
+    reserve_usage,
+)
 from app.services.translation import translate_text
 from app.services.usage_alerts import maybe_send_usage_alerts
 
@@ -302,10 +306,11 @@ async def public_translate(
             },
         )
 
-    # Read-only usage check up front (no DB writes) — refusing here means
-    # we don't waste an Apertus call on a request we wouldn't bill anyway.
-    usage_status = await get_usage_status(db, user.id)
-    if not usage_status.can_translate:
+    # Reserve the characters before the model is called, under a row lock, so
+    # parallel requests each see what the others took (helvetra/backend#144).
+    reservation = await reserve_usage(db, user.id, text_length)
+    usage_status = reservation.status
+    if not reservation.granted:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail={
@@ -316,25 +321,22 @@ async def public_translate(
             },
         )
 
-    # Translate FIRST. If the translation fails the error unwinds and the
-    # outer get_db() rolls back the (empty) transaction, so no usage is
-    # billed for a failed request (helvetra/backend#103). Failures map to the
-    # same structured errors as the web routes (helvetra/backend#132);
+    # A translation that fails gives the reserved characters back, so no usage
+    # is billed for a failed request (helvetra/backend#103). Failures map to
+    # the same structured errors as the web routes (helvetra/backend#132);
     # anything unexpected is a generic 500 that never echoes internals.
-    result = await translate_or_http_error(
+    result = await translate_reserved_or_http_error(
         translate_text(
             text=request.text,
             source_lang=request.source_lang,
             target_lang=request.target_lang,
             formality=request.formality,
             dialect=request.dialect,
-        )
+        ),
+        db,
+        user.id,
+        reservation,
     )
-
-    # Only record usage and meter the customer for a successful response.
-    usage_status = await record_usage(db, user.id, text_length)
-
-    await db.commit()
 
     # Report usage to Stripe. Awaited inline (rather than fire-and-forget
     # via asyncio.create_task) because the task otherwise gets cancelled

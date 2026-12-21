@@ -69,13 +69,13 @@ class TestCutOffTranslation:
                     return_value=SimpleNamespace(tier=SimpleNamespace(value="free")),
                 ),
                 patch(
-                    "app.api.routes.translate.get_usage_status",
+                    "app.api.routes.translate.reserve_usage",
                     new_callable=AsyncMock,
-                    return_value=SimpleNamespace(can_translate=True),
+                    return_value=SimpleNamespace(granted=True, from_period=12, from_credits=0),
                 ),
                 patch(
-                    "app.api.routes.translate.record_usage", new_callable=AsyncMock
-                ) as record,
+                    "app.api.translation_errors.release_usage", new_callable=AsyncMock
+                ) as released,
             ):
                 response = client.post(
                     "/api/v1/translate",
@@ -85,7 +85,7 @@ class TestCutOffTranslation:
             app.dependency_overrides.clear()
 
         assert response.status_code == 422
-        record.assert_not_awaited()
+        released.assert_awaited_once()
 
     def test_completed_output_is_returned(self, client, httpx_mock: HTTPXMock):
         """A completion that finished normally is returned as before."""
