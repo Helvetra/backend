@@ -34,7 +34,7 @@ def client():
     business = SimpleNamespace(tier=SimpleNamespace(value="business"))
     with (
         patch(
-            "app.api.routes.public.get_or_create_subscription",
+            "app.api.routes.public.get_usable_b2b_subscription",
             new_callable=AsyncMock,
             return_value=business,
         ),

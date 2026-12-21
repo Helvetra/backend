@@ -79,8 +79,12 @@ async def get_current_user_from_api_key(
     x_api_key: str = Header(...),
     db: AsyncSession = Depends(get_db),
 ) -> tuple[User, ApiKey]:
-    """Authenticate via X-API-Key header for the B2B public API."""
-    from app.services.api_key import resolve_api_key
+    """
+    Authenticate via X-API-Key header for the B2B public API. The key must
+    exist and its owner must still hold a usable API subscription: keys stop
+    working when the subscription ends and work again if it is renewed.
+    """
+    from app.services.api_key import get_usable_b2b_subscription, resolve_api_key
 
     api_key = await resolve_api_key(db, x_api_key)
     if api_key is None:
@@ -95,6 +99,18 @@ async def get_current_user_from_api_key(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="API key owner not found",
+        )
+
+    if await get_usable_b2b_subscription(db, user.id) is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "SUBSCRIPTION_INACTIVE",
+                "message": (
+                    "This API key belongs to an account without an active API "
+                    "subscription. Renew the subscription to use it again."
+                ),
+            },
         )
 
     return user, api_key

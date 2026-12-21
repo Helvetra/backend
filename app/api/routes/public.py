@@ -18,15 +18,12 @@ from app.models.api_key import ApiKey
 from app.models.subscription import SubscriptionProduct
 from app.models.user import User
 from app.schemas.translate import SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES
+from app.services.api_key import get_usable_b2b_subscription
 from app.services.stripe_b2b import (
     generate_meter_idempotency_key,
     report_translation_meter_event,
 )
-from app.services.subscription import (
-    get_or_create_subscription,
-    get_usage_status,
-    reserve_usage,
-)
+from app.services.subscription import get_usage_status, reserve_usage
 from app.services.translation import translate_text
 from app.services.usage_alerts import maybe_send_usage_alerts
 
@@ -289,8 +286,17 @@ async def public_translate(
             },
         )
 
-    # Get B2B subscription and tier config
-    subscription = await get_or_create_subscription(db, user.id, SubscriptionProduct.B2B)
+    # The API subscription decides the limits. Key authentication has already
+    # required one; it is looked up, never created here (helvetra/backend#148).
+    subscription = await get_usable_b2b_subscription(db, user.id)
+    if subscription is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "SUBSCRIPTION_INACTIVE",
+                "message": "An active API subscription is required.",
+            },
+        )
     tier = Tier(subscription.tier.value)
     config = get_tier_config(tier, product="b2b")
     text_length = len(request.text)
