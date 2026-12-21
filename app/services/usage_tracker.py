@@ -149,6 +149,24 @@ class AnonymousUsageTracker:
             next_month_start(),
         )
 
+    async def check_and_record_partial_input(
+        self, identity: str, characters: int, limit: int
+    ) -> UsageResult:
+        """
+        Atomically check and record how much text one account or network has
+        sent to the model through partial translations today. Partial requests
+        are charged by segment only, so this bounds what they can cost.
+        """
+        now = datetime.now(timezone.utc)
+        tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        return await self._check_and_record(
+            f"usage:partial-input:{identity}:{now.strftime('%Y-%m-%d')}",
+            characters,
+            limit,
+            2 * 24 * 60 * 60,  # day + buffer
+            int(tomorrow.timestamp()),
+        )
+
     async def anonymous_trial_ended(self, ip_address: str) -> bool:
         """
         Record the first anonymous use from this IP and report whether its
