@@ -39,15 +39,22 @@ def client():
             return_value=business,
         ),
         patch(
-            "app.api.routes.public.get_usage_status",
+            "app.api.routes.public.reserve_usage",
             new_callable=AsyncMock,
-            return_value=SimpleNamespace(can_translate=True),
+            return_value=SimpleNamespace(
+                granted=True,
+                from_period=5,
+                from_credits=0,
+                status=SimpleNamespace(
+                    can_translate=True, characters_used=5, characters_limit=2_000_000
+                ),
+            ),
         ),
-        patch("app.api.routes.public.record_usage", new_callable=AsyncMock) as record,
+        patch("app.api.translation_errors.release_usage", new_callable=AsyncMock) as released,
         patch("app.api.routes.public.report_translation_meter_event", new_callable=AsyncMock),
         patch("app.api.routes.public.maybe_send_usage_alerts", new_callable=AsyncMock),
     ):
-        yield TestClient(app), record
+        yield TestClient(app), released
     app.dependency_overrides.clear()
 
 
@@ -61,7 +68,7 @@ class TestPublicApiErrors:
 
     def test_name_swap_is_422(self, client, httpx_mock: HTTPXMock):
         """A validation rejection was a 500 INTERNAL_ERROR before."""
-        api, record = client
+        api, released = client
         httpx_mock.add_response(json=completion("Lieber Alex,\nDanke.\nAlex"))
         httpx_mock.add_response(json=completion("Lieber Alex,\nDanke.\nAlex"))
 
@@ -69,10 +76,10 @@ class TestPublicApiErrors:
 
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "NAME_SUBSTITUTION"
-        record.assert_not_awaited()
+        released.assert_awaited_once()
 
     def test_suspicious_output_is_422(self, client, httpx_mock: HTTPXMock):
-        api, record = client
+        api, released = client
         httpx_mock.add_response(json=completion("x" * 500))
         httpx_mock.add_response(json=completion("x" * 500))
 
@@ -80,18 +87,18 @@ class TestPublicApiErrors:
 
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "SUSPICIOUS_OUTPUT"
-        record.assert_not_awaited()
+        released.assert_awaited_once()
 
     def test_provider_outage_is_503(self, client, httpx_mock: HTTPXMock):
         """A provider failure was a 500 INTERNAL_ERROR before."""
-        api, record = client
+        api, released = client
         httpx_mock.add_response(status_code=401)
 
         response = post(api)
 
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "UPSTREAM_UNAVAILABLE"
-        record.assert_not_awaited()
+        released.assert_awaited_once()
 
     def test_provider_busy_is_503_with_retry_after(self, client, httpx_mock: HTTPXMock):
         api, _ = client
@@ -120,10 +127,10 @@ class TestPublicApiErrors:
         assert "secret internal detail" not in response.text
 
     def test_success_is_billed(self, client, httpx_mock: HTTPXMock):
-        api, record = client
+        api, released = client
         httpx_mock.add_response(json=completion("Liebe Claudia,\nDanke.\nAlex"))
 
         response = post(api)
 
         assert response.status_code == 200
-        record.assert_awaited_once()
+        released.assert_not_awaited()

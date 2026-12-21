@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import get_client_ip, get_current_user_optional
-from app.api.translation_errors import translate_or_http_error
+from app.api.translation_errors import translate_reserved_or_http_error
 from app.core.database import get_db
 from app.core.tiers import Tier, TierConfig, get_tier_config
 from app.models.user import User
@@ -21,9 +21,9 @@ from app.schemas.translate import (
 )
 from app.services.apple_storekit import verify_transaction
 from app.services.subscription import (
+    UsageReservation,
     get_or_create_subscription,
-    get_usage_status,
-    record_usage,
+    reserve_usage,
 )
 from app.services.translation import (
     translate_segment,
@@ -160,7 +160,7 @@ async def _enforce_limits(
     user: User | None,
     db: AsyncSession,
     text_length: int | None = None,
-) -> None:
+) -> UsageReservation | None:
     """
     Enforce the per-request character limit, the monthly quota for signed-in
     users, the free period and weekly limit for anonymous users, the monthly per-IP budget
@@ -201,12 +201,14 @@ async def _enforce_limits(
             },
         )
 
+    reservation: UsageReservation | None = None
     if user is not None:
-        # Usage is recorded only after a successful translation, so the quota
-        # has to be checked here, before the model is called. See
-        # helvetra/backend#139.
-        usage = await get_usage_status(db, user.id)
-        if not usage.can_translate:
+        # The characters are reserved here, before the model is called, under
+        # a row lock: requests sent in parallel each see what the others took
+        # (helvetra/backend#144). A failed translation gives them back.
+        reservation = await reserve_usage(db, user.id, length)
+        if not reservation.granted:
+            usage = reservation.status
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail={
@@ -274,6 +276,8 @@ async def _enforce_limits(
                 },
             )
 
+    return reservation
+
 
 @router.post("/translate", response_model=TranslateResponse)
 async def translate(
@@ -293,16 +297,19 @@ async def translate(
     tier = await _resolve_tier(user, http_request, db)
     config = get_tier_config(tier)
     text_length = len(request.text)
-    await _enforce_limits(tier, config, text_length, http_request, user, db)
+    reservation = await _enforce_limits(tier, config, text_length, http_request, user, db)
 
-    result = await translate_or_http_error(
+    result = await translate_reserved_or_http_error(
         translate_text(
             text=request.text,
             source_lang=request.source_lang,
             target_lang=request.target_lang,
             formality=request.formality,
             dialect=request.dialect,
-        )
+        ),
+        db,
+        user.id if user else None,
+        reservation,
     )
 
     response_data = {
@@ -312,10 +319,6 @@ async def translate(
     }
     if result.detected_source_lang:
         response_data["detected_source_lang"] = result.detected_source_lang
-
-    if user:
-        await record_usage(db, user.id, text_length)
-        await db.commit()
 
     return TranslateResponse(
         success=True,
@@ -358,11 +361,11 @@ async def translate_partial(
     # per-request limit as a whole-text translation. See helvetra/backend#130.
     segment_length = len(request.segment)
     text_length = segment_length + len(request.context_before) + len(request.context_after)
-    await _enforce_limits(
+    reservation = await _enforce_limits(
         tier, config, segment_length, http_request, user, db, text_length=text_length
     )
 
-    result = await translate_or_http_error(
+    result = await translate_reserved_or_http_error(
         translate_segment(
             segment=request.segment,
             source_lang=request.source_lang,
@@ -371,12 +374,11 @@ async def translate_partial(
             context_after=request.context_after,
             formality=request.formality,
             dialect=request.dialect,
-        )
+        ),
+        db,
+        user.id if user else None,
+        reservation,
     )
-
-    if user:
-        await record_usage(db, user.id, segment_length)
-        await db.commit()
 
     return TranslateResponse(
         success=True,

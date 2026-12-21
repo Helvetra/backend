@@ -212,7 +212,13 @@ class TestLoginEndpoint:
         mock_result_user.scalar_one_or_none.return_value = mock_user
         mock_result_sub = MagicMock()
         mock_result_sub.scalar_one_or_none.return_value = None
-        mock_db.execute.side_effect = [mock_result_user, mock_result_sub]
+        # user lookup, subscription lookup, user lock, second lookup under lock
+        mock_db.execute.side_effect = [
+            mock_result_user,
+            mock_result_sub,
+            MagicMock(),
+            mock_result_sub,
+        ]
 
         response = client.post("/api/v1/auth/login", json=valid_login)
 
@@ -364,7 +370,13 @@ class TestMeEndpoint:
         mock_result_user.scalar_one_or_none.return_value = mock_user
         mock_result_sub = MagicMock()
         mock_result_sub.scalar_one_or_none.return_value = None
-        mock_db.execute.side_effect = [mock_result_user, mock_result_sub]
+        # user lookup, subscription lookup, user lock, second lookup under lock
+        mock_db.execute.side_effect = [
+            mock_result_user,
+            mock_result_sub,
+            MagicMock(),
+            mock_result_sub,
+        ]
 
         with patch("app.config.get_settings") as mock_settings:
             mock_settings.return_value.jwt_secret_key = "test_secret"
