@@ -5,6 +5,8 @@ monthly budget for unverified iOS app requests. Also tracks how long an IP has
 been using Helvetra without an account.
 """
 
+import ipaddress
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -14,6 +16,7 @@ from app.config import get_settings
 from app.core.tiers import Tier, get_tier_config
 
 settings = get_settings()
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -53,23 +56,73 @@ def next_month_start() -> int:
     return int(datetime(year, month, 1, tzinfo=timezone.utc).timestamp())
 
 
-# Atomic check-and-increment in Redis. Previously this was GET → check →
-# INCRBY, which lets two concurrent requests both pass the check at
-# current=limit-ε and both increment, overshooting the limit. Lua scripts
-# run as a single Redis command so the whole gate is atomic. See
-# helvetra/backend#99.
+# Atomic check-and-increment in Redis over several counters at once: the
+# request is recorded only if it fits under every limit, and then on all of
+# them. Lua scripts run as a single Redis command, so two concurrent requests
+# cannot both pass at limit-ε (helvetra/backend#99), and a request refused by
+# one counter does not use up the others (helvetra/backend#146).
+# KEYS: the counters, the caller's own first. ARGV: cost, then limit and TTL
+# per counter. Returns {allowed, own counter value, index of the full counter}.
 _CHECK_AND_INCR_LUA = """
-local current = tonumber(redis.call("GET", KEYS[1]) or "0")
 local cost = tonumber(ARGV[1])
-local limit = tonumber(ARGV[2])
-local ttl = tonumber(ARGV[3])
-if current + cost > limit then
-    return {0, current}
+for i = 1, #KEYS do
+    local current = tonumber(redis.call("GET", KEYS[i]) or "0")
+    if current + cost > tonumber(ARGV[2 * i]) then
+        return {0, tonumber(redis.call("GET", KEYS[1]) or "0"), i}
+    end
 end
-local new = redis.call("INCRBY", KEYS[1], cost)
-redis.call("EXPIRE", KEYS[1], ttl)
-return {1, new}
+local own = 0
+for i = 1, #KEYS do
+    local new = redis.call("INCRBY", KEYS[i], cost)
+    redis.call("EXPIRE", KEYS[i], tonumber(ARGV[2 * i + 1]))
+    if i == 1 then
+        own = new
+    end
+end
+return {1, own, 0}
 """
+
+# An IPv6 user controls far more than one /64: home lines get a /56, tunnel
+# brokers and hosting providers hand out a /48 with 65,536 of them. Usage is
+# therefore also counted on these wider networks, with limits a few times the
+# per-/64 one. Measured in December 2026, no /48 held more than two users, so
+# these only stop someone rotating through a block.
+_WIDER_IPV6_NETWORKS = ((56, 4), (48, 16))
+
+
+def wider_networks(identity: str) -> list[tuple[str, int]]:
+    """
+    For an IPv6 /64 identity, return the wider networks that contain it, each
+    with the factor by which its limit exceeds the per-/64 limit. Empty for
+    IPv4 and for anything that is not a network.
+    """
+    try:
+        network = ipaddress.ip_network(identity, strict=False)
+    except ValueError:
+        return []
+    if network.version != 6:
+        return []
+    return [
+        (str(network.supernet(new_prefix=prefix)), factor)
+        for prefix, factor in _WIDER_IPV6_NETWORKS
+        if prefix < network.prefixlen
+    ]
+
+
+# Daily counters shared by everyone who translates without an account. Web
+# visitors and unverified app requests draw on the same one.
+_EVERYONE_CHARACTERS_KEY = "usage:no-account-everyone"
+_EVERYONE_PARTIAL_INPUT_KEY = "usage:partial-input:no-account-everyone"
+
+
+@dataclass(frozen=True)
+class _Counter:
+    """One Redis counter a request must fit under."""
+
+    key: str
+    limit: int
+    scope: str  # what the counter covers, for the log line when it is full
+    ttl_seconds: int | None = None  # own lifetime; the caller's when unset
 
 
 class AnonymousUsageTracker:
@@ -94,24 +147,70 @@ class AnonymousUsageTracker:
             self._check_and_incr = None
 
     async def _check_and_record(
-        self, redis_key: str, characters: int, limit: int, ttl_seconds: int, reset_at: int
+        self,
+        redis_key: str,
+        characters: int,
+        limit: int,
+        ttl_seconds: int,
+        reset_at: int,
+        shared: list[_Counter] | None = None,
     ) -> UsageResult:
-        """Atomically check `characters` against `limit` for one key and record it."""
+        """
+        Atomically check `characters` against `limit` for one key and record
+        it. `shared` counters (wider networks, everyone without an account)
+        must have room too; the result always describes the caller's own key.
+        """
         await self.connect()
 
-        allowed, value = await self._check_and_incr(
-            keys=[redis_key],
-            args=[characters, limit, ttl_seconds],
-        )
-        usage = int(value)
+        counters = [_Counter(redis_key, limit, "own")] + (shared or [])
+        args: list[int] = [characters]
+        for counter in counters:
+            args += [counter.limit, counter.ttl_seconds or ttl_seconds]
+        outcome = await self._check_and_incr(keys=[c.key for c in counters], args=args)
+        allowed, usage = bool(int(outcome[0])), int(outcome[1])
+        full_index = int(outcome[2]) if len(outcome) > 2 else 0
+
+        if not allowed and full_index > 1:
+            full = counters[full_index - 1]
+            # A shared counter filling up means volume no single visitor
+            # produces: worth a look, so it is logged loudly.
+            logger.error(
+                "Shared usage limit reached: scope=%s limit=%d key=%s",
+                full.scope, full.limit, full.key,
+            )
 
         return UsageResult(
-            allowed=bool(int(allowed)),
+            allowed=allowed,
             characters_used=usage,
             characters_limit=limit,
             characters_remaining=max(0, limit - usage),
             reset_at=reset_at,
         )
+
+    @staticmethod
+    def _shared_counters(
+        prefix: str,
+        identity: str,
+        period: str,
+        limit: int,
+        everyone_key: str,
+        everyone_limit: int,
+    ) -> list[_Counter]:
+        """Counters shared with others: wider IPv6 networks, then everyone without an account."""
+        counters = [
+            _Counter(f"{prefix}:{network}:{period}", limit * factor, f"ipv6 {network}")
+            for network, factor in wider_networks(identity)
+        ]
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        counters.append(
+            _Counter(
+                f"{everyone_key}:{today}",
+                everyone_limit,
+                "everyone without an account",
+                ttl_seconds=2 * 24 * 60 * 60,  # day + buffer
+            )
+        )
+        return counters
 
     async def check_and_record_usage(
         self, ip_address: str, characters: int
@@ -126,12 +225,17 @@ class AnonymousUsageTracker:
             hour=0, minute=0, second=0, microsecond=0
         ) + timedelta(days=days_until_monday)
 
+        limit = get_tier_config(Tier.ANONYMOUS).period_limit
         return await self._check_and_record(
             f"usage:anon:{ip_address}:{get_week_key()}",
             characters,
-            get_tier_config(Tier.ANONYMOUS).period_limit,
+            limit,
             8 * 24 * 60 * 60,  # week + buffer
             int(next_monday.timestamp()),
+            shared=self._shared_counters(
+                "usage:anon", ip_address, get_week_key(), limit,
+                _EVERYONE_CHARACTERS_KEY, settings.no_account_daily_characters,
+            ),
         )
 
     async def check_and_record_ios_usage(
@@ -141,12 +245,17 @@ class AnonymousUsageTracker:
         Atomically check and record usage for an unverified iOS app request
         against the free plan's monthly budget, counted per IP.
         """
+        limit = get_tier_config(Tier.FREE).period_limit
         return await self._check_and_record(
             f"usage:ios:{ip_address}:{get_month_key()}",
             characters,
-            get_tier_config(Tier.FREE).period_limit,
+            limit,
             32 * 24 * 60 * 60,  # month + buffer
             next_month_start(),
+            shared=self._shared_counters(
+                "usage:ios", ip_address, get_month_key(), limit,
+                _EVERYONE_CHARACTERS_KEY, settings.no_account_daily_characters,
+            ),
         )
 
     async def check_and_record_partial_input(
@@ -158,13 +267,23 @@ class AnonymousUsageTracker:
         are charged by segment only, so this bounds what they can cost.
         """
         now = datetime.now(timezone.utc)
+        today = now.strftime("%Y-%m-%d")
         tomorrow = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
+        # Requests without an account are identified as "ip:<network>" and
+        # also share the wider-network and everyone counters.
+        shared = None
+        if identity.startswith("ip:"):
+            shared = self._shared_counters(
+                "usage:partial-input:ip", identity[3:], today, limit,
+                _EVERYONE_PARTIAL_INPUT_KEY, settings.no_account_daily_partial_input,
+            )
         return await self._check_and_record(
-            f"usage:partial-input:{identity}:{now.strftime('%Y-%m-%d')}",
+            f"usage:partial-input:{identity}:{today}",
             characters,
             limit,
             2 * 24 * 60 * 60,  # day + buffer
             int(tomorrow.timestamp()),
+            shared=shared,
         )
 
     async def anonymous_trial_ended(self, ip_address: str) -> bool:
