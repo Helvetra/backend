@@ -149,7 +149,10 @@ For consistent terminology and references only (names and recurring terms), here
 # The tags that mark where user text and reference context start and end in
 # the prompt. User input containing them could close the wrapper early and
 # make what follows read as instructions (helvetra/backend#131).
-_PROMPT_TAG_PATTERN = re.compile(r"<\s*/?\s*(?:text|context)\s*>", re.IGNORECASE)
+# The optional slash carries its own trailing whitespace, so the two
+# whitespace runs can never compete for the same characters: matching stays
+# linear even on a "<" followed by thousands of spaces (helvetra/backend#147).
+_PROMPT_TAG_PATTERN = re.compile(r"<\s*(?:/\s*)?(?:text|context)\s*>", re.IGNORECASE)
 
 
 def neutralize_prompt_tags(content: str) -> str:
@@ -158,7 +161,10 @@ def neutralize_prompt_tags(content: str) -> str:
 
 
 # Pattern matching wrapper tags the model occasionally echoes back into its output.
-_WRAPPER_TAG_PATTERN = re.compile(r"^\s*<text>\s*|\s*</text>\s*$", re.IGNORECASE)
+# The closing tag is matched without the whitespace before it (the caller
+# strips that anyway): a leading whitespace run there made every position in
+# a long run of blank lines a new starting point (helvetra/backend#147).
+_WRAPPER_TAG_PATTERN = re.compile(r"^\s*<text>\s*|</text>\s*$", re.IGNORECASE)
 
 # Trailing meta-commentary the model sometimes appends despite instructions.
 # Match on a handful of signal phrases Apertus uses to begin these blocks,
@@ -194,7 +200,10 @@ _COMMENTARY_SIGNAL_PHRASES = (
     r"Si tratta di",
 )
 _TRAILING_COMMENTARY_PATTERN = re.compile(
-    r"\n\s*[\(*\[]?\s*(?:" + "|".join(_COMMENTARY_SIGNAL_PHRASES) + r")\b[\s\S]*$",
+    # Only spaces and tabs between the line break and the phrase. With "\s",
+    # which also matches line breaks, a run of blank lines in the model output
+    # took cubic time and stalled the whole service (helvetra/backend#147).
+    r"\n[ \t]*[\(*\[]?[ \t]*(?:" + "|".join(_COMMENTARY_SIGNAL_PHRASES) + r")\b[\s\S]*$",
     re.IGNORECASE,
 )
 
@@ -208,7 +217,7 @@ def strip_wrapper_tags(content: str) -> str:
     """
     cleaned = content
     for _ in range(2):
-        cleaned = _WRAPPER_TAG_PATTERN.sub("", cleaned)
+        cleaned = _WRAPPER_TAG_PATTERN.sub("", cleaned).rstrip()
     cleaned = _TRAILING_COMMENTARY_PATTERN.sub("", cleaned)
     return cleaned.strip()
 
@@ -228,7 +237,7 @@ def apply_swiss_orthography(content: str, target_lang: str) -> str:
 # by optional titles ("Herr Dr."), then the first capitalised proper noun = the name we
 # want to preserve verbatim from source to target.
 _SALUTATION_RE = re.compile(
-    r"(?:^|\n)\s*"
+    r"(?:^|\n)[ \t]*"
     r"(?:Dear|Dearest|Hi|Hello|Hey|"
     r"Lieber|Liebe|Liebes|Hallo|Sehr\s+geehrte[rn]?|Hoi|Sali|Salü|Grüezi|"
     r"Cher|Chère|Chers|Chères|Bonjour|Salut|Coucou|"
