@@ -39,6 +39,12 @@ class Settings(BaseSettings):
     rate_limit_user_per_minute: int = 60
     rate_limit_user_per_day: int = 2000
 
+    # Ceilings across everyone who translates without an account, per day.
+    # They bound what abuse can cost however many addresses it comes from.
+    # Normal traffic is around 20,000 characters a day (December 2026).
+    no_account_daily_characters: int = 300_000
+    no_account_daily_partial_input: int = 3_000_000
+
     # Encryption (for PII)
     encryption_key: str = ""
 

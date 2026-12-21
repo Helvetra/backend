@@ -121,7 +121,10 @@ class TestIosBudgetTracker:
         with patch.object(usage_tracker, "get_month_key", return_value="2026-11"):
             result = await tracker.check_and_record_ios_usage("1.2.3.4", 300)
 
-        assert tracker._check_and_incr.keys == ["usage:ios:1.2.3.4:2026-11"]
+        keys = tracker._check_and_incr.keys
+        assert keys[0] == "usage:ios:1.2.3.4:2026-11"
+        # An IPv4 address shares only the daily ceiling for everyone without an account.
+        assert len(keys) == 2 and keys[1].startswith("usage:no-account-everyone:")
         assert tracker._check_and_incr.args[:2] == [300, 5_000]
         assert result.allowed is True
         assert result.characters_remaining == 4_700

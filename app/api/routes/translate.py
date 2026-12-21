@@ -72,7 +72,7 @@ def get_user_tier(
         return Tier(subscription_tier)
     # Anonymous user with no subscription
     if user is None:
-        # iOS app users get FREE tier limits (20k/month) instead of ANONYMOUS (5k/week)
+        # App requests without an account get the FREE tier limits, not the ANONYMOUS ones
         return Tier.FREE if is_ios_client else Tier.ANONYMOUS
     # Authenticated user with no subscription
     return Tier.FREE
