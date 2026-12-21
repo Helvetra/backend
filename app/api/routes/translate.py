@@ -4,6 +4,7 @@ Handles text translation requests between supported languages.
 """
 
 import logging
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +29,7 @@ from app.services.subscription import (
 from app.services.translation import (
     translate_segment,
     translate_text,
+    trim_partial_context,
 )
 from app.services.usage_tracker import ANONYMOUS_TRIAL_DAYS, anonymous_usage_tracker
 
@@ -330,6 +332,53 @@ async def translate(
     )
 
 
+# Partial translations are charged by segment, but the model also reads the
+# context. These bound that reading per day, so many tiny segments with long
+# context cannot run up cost far beyond the plan (helvetra/backend#145).
+# Every request counts for at least the minimum, whatever its size.
+PARTIAL_INPUT_MIN_PER_REQUEST = 200
+PARTIAL_DAILY_INPUT_NO_ACCOUNT = 20_000
+PARTIAL_DAILY_INPUT_MIN = 50_000
+PARTIAL_DAILY_INPUT_PLAN_FACTOR = 4
+
+
+async def _enforce_partial_input_budget(
+    request: PartialTranslateRequest,
+    tier: Tier,
+    config: TierConfig,
+    http_request: Request,
+    user: User | None,
+) -> None:
+    """Refuse a partial translation once today's model input budget is used up."""
+    before, after = trim_partial_context(request.context_before, request.context_after)
+    model_input = max(
+        len(request.segment) + len(before) + len(after), PARTIAL_INPUT_MIN_PER_REQUEST
+    )
+    if user is not None:
+        identity = f"user:{user.id}"
+        limit = max(
+            PARTIAL_DAILY_INPUT_MIN, PARTIAL_DAILY_INPUT_PLAN_FACTOR * config.period_limit
+        )
+    else:
+        identity = f"ip:{get_client_ip(http_request)}"
+        limit = PARTIAL_DAILY_INPUT_NO_ACCOUNT
+
+    result = await anonymous_usage_tracker.check_and_record_partial_input(
+        identity, model_input, limit
+    )
+    if not result.allowed:
+        retry_after = max(1, result.reset_at - int(time.time()))
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail={
+                "code": "RATE_LIMIT_EXCEEDED",
+                "message": "Too many requests. Please try again later.",
+                "retry_after": retry_after,
+            },
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
 @router.post("/translate/partial", response_model=TranslateResponse)
 async def translate_partial(
     request: PartialTranslateRequest,
@@ -361,6 +410,7 @@ async def translate_partial(
     # per-request limit as a whole-text translation. See helvetra/backend#130.
     segment_length = len(request.segment)
     text_length = segment_length + len(request.context_before) + len(request.context_after)
+    await _enforce_partial_input_budget(request, tier, config, http_request, user)
     reservation = await _enforce_limits(
         tier, config, segment_length, http_request, user, db, text_length=text_length
     )

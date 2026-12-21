@@ -155,9 +155,50 @@ For consistent terminology and references only (names and recurring terms), here
 _PROMPT_TAG_PATTERN = re.compile(r"<\s*(?:/\s*)?(?:text|context)\s*>", re.IGNORECASE)
 
 
+def _break_tag(match: re.Match) -> str:
+    """Turn a wrapper tag into inert text by swapping its angle brackets."""
+    return "\u2039" + match.group(0)[1:-1] + "\u203a"
+
+
 def neutralize_prompt_tags(content: str) -> str:
-    """Remove prompt wrapper tags from user-supplied text before it goes into a prompt."""
-    return _PROMPT_TAG_PATTERN.sub("", content)
+    """
+    Remove prompt wrapper tags from user-supplied text before it goes into a
+    prompt. Removing a tag can assemble a new one from the pieces around it
+    ("</con</context>text>"), so anything that still looks like a tag after
+    the removal is broken up instead of removed, which cannot create another.
+    """
+    cleaned = _PROMPT_TAG_PATTERN.sub("", content)
+    if _PROMPT_TAG_PATTERN.search(cleaned):
+        cleaned = _PROMPT_TAG_PATTERN.sub(_break_tag, cleaned)
+    return cleaned
+
+
+# Angle brackets, including their full-width forms, mapped to look-alikes.
+_ANGLE_BRACKETS = str.maketrans(
+    {"<": "\u2039", ">": "\u203a", "\uff1c": "\u2039", "\uff1e": "\u203a"}
+)
+
+
+def neutralize_reference_text(content: str) -> str:
+    """
+    Make reference context safe to place inside a prompt block. The context is
+    only read, never returned, so every angle bracket is replaced: no tag of
+    any spelling can close the block it sits in.
+    """
+    return content.translate(_ANGLE_BRACKETS)
+
+
+# How much surrounding text a partial translation passes to the model. Nearby
+# sentences are what keeps terminology and references consistent; more than
+# this adds cost without helping (helvetra/backend#145).
+PARTIAL_CONTEXT_BEFORE_MAX = 1_000
+PARTIAL_CONTEXT_AFTER_MAX = 500
+
+
+def trim_partial_context(context_before: str, context_after: str) -> tuple[str, str]:
+    """Keep only the text closest to the segment on each side."""
+    before = context_before[-PARTIAL_CONTEXT_BEFORE_MAX:] if context_before else ""
+    return before, context_after[:PARTIAL_CONTEXT_AFTER_MAX]
 
 
 # Pattern matching wrapper tags the model occasionally echoes back into its output.
@@ -894,13 +935,17 @@ async def translate_segment(
     formality_rule = get_formality_instruction(target_lang, formality)
     dialect_instruction = get_dialect_instruction(target_lang, dialect)
 
-    # The full text the sentence belongs to, supplied as read-only reference.
-    # It stays in the system prompt on purpose (see SYSTEM_PROMPT_PARTIAL), so
-    # its wrapper tags are removed to keep it from closing the block early.
-    full_context = neutralize_prompt_tags(f"{context_before}{segment}{context_after}").strip()
+    # The text around the sentence, supplied as read-only reference. It stays
+    # in the system prompt on purpose (see SYSTEM_PROMPT_PARTIAL), so it is
+    # trimmed to the nearest text and its angle brackets are replaced to keep
+    # it from closing the block early.
+    context_before, context_after = trim_partial_context(context_before, context_after)
+    full_context = neutralize_reference_text(
+        f"{context_before}{segment}{context_after}"
+    ).strip()
     context_block = (
         PARTIAL_CONTEXT_BLOCK.format(context=full_context)
-        if full_context and full_context != neutralize_prompt_tags(segment).strip()
+        if full_context and full_context != neutralize_reference_text(segment).strip()
         else ""
     )
 
