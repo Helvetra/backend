@@ -47,6 +47,38 @@ async def has_active_b2b_subscription(db: AsyncSession, user_id: uuid.UUID) -> b
     return result.scalar_one_or_none() is not None
 
 
+async def get_usable_b2b_subscription(
+    db: AsyncSession, user_id: uuid.UUID
+) -> Subscription | None:
+    """
+    Return the API subscription that currently entitles the user to call the
+    public API, if any. A subscription whose last payment failed still counts
+    while the payment provider retries, so a card problem does not break a
+    customer's integration; a cancelled or expired one does not.
+    """
+    result = await db.execute(
+        select(Subscription).where(
+            Subscription.user_id == user_id,
+            Subscription.product == SubscriptionProduct.B2B,
+            Subscription.status.in_(
+                (SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE)
+            ),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+async def has_had_b2b_subscription(db: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Tell whether the user ever subscribed to the API, whatever its state now."""
+    result = await db.execute(
+        select(Subscription.id).where(
+            Subscription.user_id == user_id,
+            Subscription.product == SubscriptionProduct.B2B,
+        )
+    )
+    return result.first() is not None
+
+
 async def get_b2b_subscription(
     db: AsyncSession, user_id: uuid.UUID
 ) -> Subscription | None:

@@ -11,6 +11,7 @@ from app.api.dependencies import get_current_user
 from app.core.database import get_db
 from app.core.tiers import Tier
 from app.models.user import User
+from app.services.api_key import has_active_b2b_subscription, has_had_b2b_subscription
 from app.services.stripe_b2b import (
     create_b2b_checkout_session,
     create_billing_portal_session,
@@ -102,6 +103,14 @@ async def create_b2b_payment_gateway(
             detail="Invalid tier. Must be 'business'.",
         )
 
+    if await has_active_b2b_subscription(db, user.id):
+        raise HTTPException(
+            status_code=400,
+            detail="An API subscription is already active on this account.",
+        )
+    # One free trial per account: a returning customer pays from the start.
+    allow_trial = not await has_had_b2b_subscription(db, user.id)
+
     tier = Tier(request.tier)
     customer_id = await get_or_create_stripe_customer(db, user)
     await db.commit()  # Persist new Stripe customer ID before redirecting
@@ -111,6 +120,7 @@ async def create_b2b_payment_gateway(
         tier=tier,
         success_url=B2B_SUCCESS_URL,
         cancel_url=B2B_CANCEL_URL,
+        allow_trial=allow_trial,
     )
 
     if not result.success:

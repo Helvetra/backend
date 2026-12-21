@@ -121,11 +121,13 @@ def create_b2b_checkout_session(
     tier: Tier,
     success_url: str,
     cancel_url: str,
+    allow_trial: bool = True,
 ) -> B2BCheckoutResponse:
     """
     Create a Stripe Checkout session for the B2B subscription. Includes both
-    the base recurring price and the metered overage price as line items,
-    with a 14-day trial.
+    the base recurring price and the metered overage price as line items.
+    The free trial is included only when `allow_trial` is set, so a customer
+    who subscribed before cannot start another one.
     """
     if not settings.stripe_secret_key:
         return B2BCheckoutResponse(success=False, error="Payment system not configured")
@@ -140,7 +142,7 @@ def create_b2b_checkout_session(
 
     stripe.api_key = settings.stripe_secret_key
     subscription_data: dict = {}
-    if config.trial_days > 0:
+    if allow_trial and config.trial_days > 0:
         subscription_data["trial_period_days"] = config.trial_days
 
     try:
