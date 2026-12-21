@@ -17,9 +17,10 @@ dependencies = [
     "alembic>=1.12.0",
     "bcrypt>=4.0.0",
     "pyjwt[crypto]>=2.8.0",
-    # Kept until app/services/apple_storekit.py is rewritten against
-    # app-store-server-library (helvetra/backend#94). All other uses
-    # have moved to PyJWT.
+    # Verifies App Store purchases against Apple's certificate chain
+    # (helvetra/backend#94).
+    "app-store-server-library>=4.0.0",
+    # Still used by the revenue report (scripts/revenue/apple_source.py).
     "python-jose[cryptography]>=3.3.0",
     "email-validator>=2.0.0",
     "langdetect>=1.0.9",

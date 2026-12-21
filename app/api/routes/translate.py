@@ -20,9 +20,11 @@ from app.schemas.translate import (
     TranslateRequest,
     TranslateResponse,
 )
-from app.services.apple_storekit import verify_transaction
+from app.services.apple_storekit import AppleTransaction, active_transaction_from_header
 from app.services.subscription import (
     UsageReservation,
+    bind_apple_purchase,
+    end_lapsed_apple_subscription,
     get_or_create_subscription,
     reserve_usage,
 )
@@ -37,30 +39,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-async def get_storekit_tier(request: Request) -> str | None:
-    """Check if request has a valid StoreKit subscription and return tier."""
-    jws = request.headers.get("X-StoreKit-JWS")
-    if not jws:
-        return None
-
-    try:
-        from datetime import datetime, timezone
-
-        transaction = await verify_transaction(jws)
-        if transaction and transaction.tier:
-            # Check if subscription is still valid
-            if transaction.expires_date:
-                now = datetime.now(timezone.utc)
-                if transaction.expires_date > now:
-                    logger.info(f"StoreKit subscription valid: {transaction.product_id}")
-                    return transaction.tier
-            else:
-                # Non-expiring product - assume valid
-                return transaction.tier
-        return None
-    except Exception as e:
-        logger.warning(f"StoreKit verification failed in translate: {e}")
-        return None
+async def _active_purchase(request: Request) -> AppleTransaction | None:
+    """
+    The verified, currently active App Store purchase this request carries,
+    if any. Looked up once per request and remembered on it.
+    """
+    if not hasattr(request.state, "apple_purchase"):
+        request.state.apple_purchase = await active_transaction_from_header(
+            request.headers.get("X-StoreKit-JWS")
+        )
+    return request.state.apple_purchase
 
 
 def get_user_tier(
@@ -139,17 +127,25 @@ def _require_supported_language(code: str) -> None:
 async def _resolve_tier(
     user: User | None, http_request: Request, db: AsyncSession
 ) -> Tier:
-    """Determine the effective tier for a request (DB subscription or StoreKit)."""
+    """
+    Determine the effective tier for a request: the account's subscription,
+    or a subscription bought in the app that the request proves with a signed
+    transaction. For a signed-in user that purchase is attached to the
+    account, so the account's own limits follow it.
+    """
     is_ios_client = http_request.headers.get("X-Client") == "helvetra-ios"
+    purchase = await _active_purchase(http_request)
 
     subscription_tier = None
     if user:
+        if purchase is not None and not await bind_apple_purchase(db, user.id, purchase):
+            logger.warning("App Store purchase already belongs to another account")
         subscription = await get_or_create_subscription(db, user.id)
+        if purchase is None:
+            await end_lapsed_apple_subscription(db, subscription)
         subscription_tier = subscription.tier.value
-    else:
-        storekit_tier = await get_storekit_tier(http_request)
-        if storekit_tier:
-            subscription_tier = storekit_tier
+    elif purchase is not None:
+        subscription_tier = purchase.tier
 
     return get_user_tier(user, subscription_tier, is_ios_client)
 
@@ -248,6 +244,27 @@ async def _enforce_limits(
                     "message": (
                         f"Weekly limit of {usage_result.characters_limit} characters "
                         "reached. Create a free account for more."
+                    ),
+                    "characters_used": usage_result.characters_used,
+                    "characters_limit": usage_result.characters_limit,
+                    "reset_at": usage_result.reset_at,
+                },
+            )
+
+    elif user is None and getattr(http_request.state, "apple_purchase", None) is not None:
+        # A subscription bought in the app and used without an account is
+        # metered per purchase, against the plan's monthly limit.
+        purchase = http_request.state.apple_purchase
+        usage_result = await anonymous_usage_tracker.check_and_record_purchase_usage(
+            purchase.original_transaction_id, length
+        )
+        if not usage_result.allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail={
+                    "code": "USAGE_LIMIT_EXCEEDED",
+                    "message": (
+                        f"Monthly limit of {usage_result.characters_limit} characters reached."
                     ),
                     "characters_used": usage_result.characters_used,
                     "characters_limit": usage_result.characters_limit,
@@ -354,8 +371,12 @@ async def _enforce_partial_input_budget(
     model_input = max(
         len(request.segment) + len(before) + len(after), PARTIAL_INPUT_MIN_PER_REQUEST
     )
-    if user is not None:
-        identity = f"user:{user.id}"
+    purchase = getattr(http_request.state, "apple_purchase", None)
+    if user is not None or purchase is not None:
+        identity = (
+            f"user:{user.id}" if user is not None
+            else f"purchase:{purchase.original_transaction_id}"
+        )
         limit = max(
             PARTIAL_DAILY_INPUT_MIN, PARTIAL_DAILY_INPUT_PLAN_FACTOR * config.period_limit
         )

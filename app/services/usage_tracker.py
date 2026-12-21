@@ -258,6 +258,23 @@ class AnonymousUsageTracker:
             ),
         )
 
+    async def check_and_record_purchase_usage(
+        self, original_transaction_id: str, characters: int
+    ) -> UsageResult:
+        """
+        Atomically check and record usage for a subscription bought in the app
+        and used without an account, against that plan's monthly limit. Keyed
+        by the purchase, so a transaction passed around is one shared budget,
+        not one per device.
+        """
+        return await self._check_and_record(
+            f"usage:purchase:{original_transaction_id}:{get_month_key()}",
+            characters,
+            get_tier_config(Tier.PRO).period_limit,
+            32 * 24 * 60 * 60,  # month + buffer
+            next_month_start(),
+        )
+
     async def check_and_record_partial_input(
         self, identity: str, characters: int, limit: int
     ) -> UsageResult:

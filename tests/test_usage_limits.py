@@ -61,7 +61,7 @@ def client():
 
 def patch_subscription(status: SimpleNamespace):
     """Patch the route's subscription lookups for a free user with the given usage."""
-    free = SimpleNamespace(tier=SimpleNamespace(value="free"))
+    free = SimpleNamespace(tier=SimpleNamespace(value="free"), source=None)
     return (
         patch(
             "app.api.routes.translate.get_or_create_subscription",

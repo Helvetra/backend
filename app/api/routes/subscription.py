@@ -184,45 +184,32 @@ async def verify_apple_transaction(
     Verify an Apple StoreKit 2 transaction and update subscription.
     Called by iOS app after successful in-app purchase.
     """
-    from app.models.subscription import (
-        SubscriptionSource,
-        SubscriptionStatus,
-        SubscriptionTier,
-    )
     from app.services.apple_storekit import verify_transaction
+    from app.services.subscription import bind_apple_purchase
 
-    # Verify the signed transaction with Apple
     transaction = await verify_transaction(request.signed_transaction)
     if not transaction:
         return AppleVerifyResponse(
             success=False,
             message="Invalid transaction signature",
         )
-
-    # Check if transaction was already upgraded to a new subscription
-    if transaction.is_upgraded:
-        return AppleVerifyResponse(
-            success=False,
-            message="Transaction was upgraded",
-        )
-
-    # Map Apple product to tier
     if not transaction.tier:
         return AppleVerifyResponse(
             success=False,
             message="Unknown product ID",
         )
+    if not transaction.is_active():
+        return AppleVerifyResponse(
+            success=False,
+            message="Subscription is not active",
+        )
 
-    # Update user's subscription
-    subscription = await get_or_create_subscription(db, user.id)
-
-    tier_enum = SubscriptionTier(transaction.tier)
-    subscription.tier = tier_enum
-    subscription.status = SubscriptionStatus.ACTIVE
-    subscription.source = SubscriptionSource.APPLE
-    subscription.external_id = transaction.original_transaction_id
-    subscription.current_period_start = transaction.purchase_date
-    subscription.current_period_end = transaction.expires_date
+    # A purchase belongs to one account.
+    if not await bind_apple_purchase(db, user.id, transaction):
+        return AppleVerifyResponse(
+            success=False,
+            message="This purchase is already linked to another account",
+        )
 
     await db.commit()
 
