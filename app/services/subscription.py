@@ -16,6 +16,7 @@ from app.models.subscription import (
     CreditTransaction,
     Subscription,
     SubscriptionProduct,
+    SubscriptionSource,
     SubscriptionStatus,
     SubscriptionTier,
     UsagePeriod,
@@ -342,3 +343,71 @@ async def update_subscription_tier(
 
     await db.flush()
     return subscription
+
+
+async def bind_apple_purchase(db: AsyncSession, user_id: uuid.UUID, transaction) -> bool:
+    """
+    Attach an active App Store purchase to an account, so the account gets the
+    purchased plan and its monthly limit. A purchase belongs to one account:
+    returns False, changing nothing, if another account already holds it. A
+    paid plan from another provider is left untouched.
+    """
+    holder = (
+        await db.execute(
+            select(Subscription).where(
+                Subscription.source == SubscriptionSource.APPLE,
+                Subscription.external_id == transaction.original_transaction_id,
+                Subscription.user_id != user_id,
+            )
+        )
+    ).first()
+    if holder is not None:
+        return False
+
+    subscription = await get_or_create_subscription(db, user_id)
+    paid_elsewhere = (
+        subscription.tier != SubscriptionTier.FREE
+        and subscription.source not in (None, SubscriptionSource.APPLE)
+    )
+    if paid_elsewhere:
+        return True
+
+    tier = SubscriptionTier(transaction.tier)
+    changed = (
+        subscription.tier != tier
+        or subscription.source != SubscriptionSource.APPLE
+        or subscription.external_id != transaction.original_transaction_id
+        or subscription.current_period_end != transaction.expires_date
+    )
+    if changed:
+        subscription.tier = tier
+        subscription.status = SubscriptionStatus.ACTIVE
+        subscription.source = SubscriptionSource.APPLE
+        subscription.external_id = transaction.original_transaction_id
+        subscription.current_period_start = transaction.purchase_date
+        subscription.current_period_end = transaction.expires_date
+        await sync_usage_period_limit(db, user_id, tier)
+        await db.flush()
+    return True
+
+
+async def end_lapsed_apple_subscription(db: AsyncSession, subscription: Subscription) -> bool:
+    """
+    Return an App Store plan to the free plan once its paid period is over and
+    the app no longer presents an active purchase. Returns whether it changed.
+    """
+    lapsed = (
+        subscription.source == SubscriptionSource.APPLE
+        and subscription.tier != SubscriptionTier.FREE
+        and subscription.current_period_end is not None
+        and subscription.current_period_end <= datetime.now(timezone.utc)
+    )
+    if not lapsed:
+        return False
+    subscription.tier = SubscriptionTier.FREE
+    subscription.status = SubscriptionStatus.ACTIVE
+    subscription.source = None
+    subscription.external_id = None
+    await sync_usage_period_limit(db, subscription.user_id, SubscriptionTier.FREE)
+    await db.flush()
+    return True

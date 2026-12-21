@@ -54,12 +54,16 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 30
 
-    # Apple StoreKit kill-switch. The current verifier (apple_storekit.py)
-    # validates against the wrong JWKS (Sign-In-with-Apple instead of App
-    # Store Root CA) and disables claim checks; until rewritten against
-    # Apple's app-store-server-library, every entry point that depends on
-    # transaction verification refuses to process. See helvetra/backend#94.
+    # App Store purchases. When on, a signed transaction sent by the app is
+    # verified against Apple's certificate chain and unlocks the plan it was
+    # bought for. Off, purchases are ignored. See helvetra/backend#94.
     apple_storekit_enabled: bool = False
+    # Accept purchases made in Apple's sandbox (TestFlight, test accounts).
+    # They cost nothing, so this is for testing only.
+    apple_allow_sandbox_purchases: bool = False
+    # The app's numeric identifier in the App Store, checked in production
+    # server notifications.
+    apple_app_apple_id: int = 6755720087
 
     # Stripe (payments)
     stripe_secret_key: str = ""
@@ -81,7 +85,6 @@ class Settings(BaseSettings):
     apple_team_id: str = ""
     apple_key_id: str = ""
     apple_private_key: str = ""  # Contents of .p8 file
-    apple_app_store_environment: str = "sandbox"  # sandbox or production
 
     # Email (SMTP)
     smtp_host: str = "mail.infomaniak.com"

@@ -66,7 +66,7 @@ class TestCutOffTranslation:
                 patch(
                     "app.api.routes.translate.get_or_create_subscription",
                     new_callable=AsyncMock,
-                    return_value=SimpleNamespace(tier=SimpleNamespace(value="free")),
+                    return_value=SimpleNamespace(tier=SimpleNamespace(value="free"), source=None),
                 ),
                 patch(
                     "app.api.routes.translate.reserve_usage",
