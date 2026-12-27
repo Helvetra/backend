@@ -105,3 +105,16 @@ def test_swiss_german_note_repeats_the_dialect():
     note = glossary_note([AppliedTerm("ticket", "Billett", False)], "gsw", "bern")
     assert note.rstrip().endswith("as a native speaker would say it.")
     assert "Bärndütsch" in note
+
+
+def test_auto_detect_with_glossary_ends_with_the_json_format(client, httpx_mock: HTTPXMock):
+    """With detection, a glossary must not make the model drop the JSON answer (found in testing)."""
+    httpx_mock.add_response(
+        json=completion('{"translation": "Der Gemeindepräsident.", "detected_lang": "en"}')
+    )
+    r = client.post(
+        "/api/v1/translate", json={"text": "The mayor.", "source_lang": "auto", "target_lang": "de"}
+    )
+    assert r.status_code == 200
+    user_message = sent_messages(httpx_mock)[1]["content"]
+    assert user_message.rstrip().endswith('"detected_lang": "xx"}')

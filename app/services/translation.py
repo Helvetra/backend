@@ -739,6 +739,12 @@ def _validate_output(source: str, translation: str) -> None:
         )
 
 
+AUTO_DETECT_FORMAT_REMINDER = (
+    '\n\nReply only with the JSON object required above: '
+    '{"translation": "...", "detected_lang": "xx"}'
+)
+
+
 def glossary_note(terms, target_lang: str, dialect: str | None) -> str:
     """
     The user's glossary terms for this text, appended to the user message as
@@ -790,6 +796,11 @@ async def _attempt_translation(
     """Make one whole-text translation attempt: call the model, parse, validate."""
     is_auto_detect = source_lang == "auto"
 
+    # With detection the answer must be JSON. A glossary after the text made
+    # the model answer with the bare translation instead, so the format is
+    # repeated as the last line.
+    if glossary and is_auto_detect:
+        glossary += AUTO_DETECT_FORMAT_REMINDER
     raw_content = await _call_model(
         system_prompt,
         USER_MESSAGE_TEMPLATE.format(text=neutralize_prompt_tags(text)) + glossary,
