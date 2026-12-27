@@ -46,7 +46,7 @@ def usage_status(used: int, limit: int, credits: int = 0) -> SimpleNamespace:
 @pytest.fixture
 def user():
     """A signed-in free user, injected in place of JWT resolution."""
-    signed_in = SimpleNamespace(id=uuid4())
+    signed_in = SimpleNamespace(id=uuid4(), email_verified=True, created_at=None)
     app.dependency_overrides[get_current_user_optional] = lambda: signed_in
     app.dependency_overrides[get_db] = lambda: AsyncMock()
     yield signed_in

@@ -57,7 +57,7 @@ class TestCutOffTranslation:
 
     def test_cut_off_output_is_not_charged(self, client, httpx_mock: HTTPXMock):
         """A signed-in user is not charged for a translation that was cut off."""
-        user = SimpleNamespace(id=uuid4())
+        user = SimpleNamespace(id=uuid4(), email_verified=True, created_at=None)
         app.dependency_overrides[get_current_user_optional] = lambda: user
         app.dependency_overrides[get_db] = lambda: AsyncMock()
         httpx_mock.add_response(json=cut_off_response("Hallo da"))

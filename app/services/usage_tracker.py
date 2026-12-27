@@ -258,6 +258,26 @@ class AnonymousUsageTracker:
             ),
         )
 
+    async def check_and_record_unverified_usage(
+        self, user_id: str, characters: int, limit: int
+    ) -> UsageResult:
+        """
+        Atomically check and record weekly usage for an account whose email
+        verification is overdue, against the limit of a visitor without account.
+        """
+        now = datetime.now(timezone.utc)
+        days_until_monday = (7 - now.weekday()) % 7 or 7
+        next_monday = now.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(
+            days=days_until_monday
+        )
+        return await self._check_and_record(
+            f"usage:unverified:{user_id}:{get_week_key()}",
+            characters,
+            limit,
+            8 * 24 * 60 * 60,  # week + buffer
+            int(next_monday.timestamp()),
+        )
+
     async def check_and_record_purchase_usage(
         self, original_transaction_id: str, characters: int
     ) -> UsageResult:
