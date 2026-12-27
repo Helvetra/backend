@@ -3,6 +3,7 @@ Stripe payment integration service.
 Handles checkout session creation, webhook processing, and customer management.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -268,7 +269,7 @@ async def _handle_trial_will_end(db: AsyncSession, event_data: Any) -> bool:
     # time during webhook handler registration.
     from app.services.email import email_service
 
-    sent = email_service.send_b2b_trial_ending_email(user.email)
+    sent = await asyncio.to_thread(email_service.send_b2b_trial_ending_email, user.email)
     logger.info(
         "Stripe trial_will_end: emailed user %s (sub %s) → %s",
         user.id,

@@ -3,6 +3,7 @@ Email verification service.
 Handles token generation, validation, and verification flow.
 """
 
+import asyncio
 import hashlib
 import secrets
 import uuid
@@ -65,7 +66,11 @@ async def send_verification_email(
 ) -> bool:
     """Generate token and send verification email to user."""
     raw_token = await create_verification_token(db, user.id)
-    return email_service.send_verification_email(user.email, raw_token, locale)
+    # Sending talks to the mail server and blocks, so it runs off the event
+    # loop (helvetra/backend#155).
+    return await asyncio.to_thread(
+        email_service.send_verification_email, user.email, raw_token, locale
+    )
 
 
 async def verify_email_token(db: AsyncSession, token: str) -> User | None:

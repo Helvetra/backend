@@ -10,6 +10,7 @@ Sending happens via the existing SMTP service; SMTP failures fail
 soft so the translation response is never delayed or blocked.
 """
 
+import asyncio
 import logging
 from dataclasses import dataclass
 
@@ -82,7 +83,8 @@ async def maybe_send_usage_alerts(
 
     for threshold in pending:
         try:
-            sent = email_service.send_b2b_usage_alert_email(
+            sent = await asyncio.to_thread(
+                email_service.send_b2b_usage_alert_email,
                 to_email=user.email,
                 threshold=threshold.percent,
             )

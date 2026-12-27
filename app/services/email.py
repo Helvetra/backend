@@ -12,6 +12,8 @@ from app.config import get_settings
 from app.services.audit_log import mask_email
 
 logger = logging.getLogger(__name__)
+
+SMTP_TIMEOUT_SECONDS = 10
 settings = get_settings()
 
 # Brand colors matching frontend tailwind.config.ts
@@ -337,7 +339,9 @@ class EmailService:
 
     def _create_smtp_connection(self) -> smtplib.SMTP:
         """Create and authenticate SMTP connection."""
-        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port)
+        # A mail server that stops answering must not hold a request forever
+        # (helvetra/backend#155).
+        smtp = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=SMTP_TIMEOUT_SECONDS)
         smtp.starttls()
         smtp.login(settings.smtp_user, settings.smtp_password)
         return smtp

@@ -3,6 +3,8 @@ Authentication endpoints.
 Handles user registration, login, token refresh, and logout.
 """
 
+import asyncio
+
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -94,7 +96,7 @@ async def register(
     # Create user
     user = User(
         email=request.email,
-        password_hash=hash_password(request.password),
+        password_hash=await asyncio.to_thread(hash_password, request.password),
     )
     db.add(user)
     await db.flush()
@@ -223,7 +225,9 @@ async def login(
             detail="Invalid email or password",
         )
 
-    if not verify_password(request.password, user.password_hash):
+    # Hashing takes about a quarter of a second; off the event loop so other
+    # requests are not held up (helvetra/backend#155).
+    if not await asyncio.to_thread(verify_password, request.password, user.password_hash):
         # Record failed attempt for brute force protection
         failed_result = await auth_rate_limiter.record_failed_attempt(request.email, client_ip)
         log_auth_event(
