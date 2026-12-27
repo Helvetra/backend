@@ -205,7 +205,9 @@ async def list_entries(
         # Search the written forms only, not the language codes they are
         # stored under, and treat % and _ as plain characters.
         needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        values = cast(func.jsonb_path_query_array(GlossaryEntry.forms, literal_column("'$.*'::jsonpath")), String)
+        every_form = literal_column("'$.*'::jsonpath")
+        all_forms = func.jsonb_path_query_array(GlossaryEntry.forms, every_form)
+        values = cast(all_forms, String)
         query = query.where(values.ilike(f"%{needle}%", escape="\\"))
     total = int((await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one())
     rows = await db.execute(
