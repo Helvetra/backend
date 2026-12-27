@@ -45,6 +45,13 @@ class Settings(BaseSettings):
     no_account_daily_characters: int = 300_000
     no_account_daily_partial_input: int = 3_000_000
 
+    # Ceilings on model use for the whole service. Calls beyond the
+    # concurrency limit wait their turn; once the daily number of calls is
+    # reached, translations answer "busy" until midnight UTC. Normal use is
+    # around 1,600 calls a day (December 2026). See helvetra/backend#153.
+    model_max_concurrent_calls: int = 16
+    model_daily_call_limit: int = 20_000
+
     # Encryption (for PII)
     encryption_key: str = ""
 

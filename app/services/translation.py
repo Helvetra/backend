@@ -15,6 +15,7 @@ import httpx
 from app.config import get_settings
 from app.schemas.translate import SUPPORTED_LANGUAGE_CODES
 from app.services.language_detection import detect_language, validate_llm_detection
+from app.services.usage_tracker import anonymous_usage_tracker
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,10 @@ class TranslationValidationError(Exception):
         self.code = code
         self.detail = detail
         super().__init__(detail)
+
+
+class ModelCapacityError(Exception):
+    """Raised when the service-wide limits on model use are reached."""
 
 
 class TranslationIncompleteError(Exception):
@@ -587,7 +592,54 @@ async def close_model_client() -> None:
     _model_client_loop = None
 
 
+_model_slots: asyncio.Semaphore | None = None
+_model_slots_loop: asyncio.AbstractEventLoop | None = None
+# How long a call may wait for a free slot before the request is answered
+# "busy" instead.
+MODEL_SLOT_WAIT_SECONDS = 20
+
+
+def _get_model_slots() -> asyncio.Semaphore:
+    """Return the limiter on simultaneous model calls for the running event loop."""
+    global _model_slots, _model_slots_loop
+    loop = asyncio.get_running_loop()
+    if _model_slots is None or _model_slots_loop is not loop:
+        _model_slots = asyncio.Semaphore(settings.model_max_concurrent_calls)
+        _model_slots_loop = loop
+    return _model_slots
+
+
 async def _call_model(
+    system_prompt: str,
+    user_message: str,
+    cache_key: str,
+    temperature: float,
+) -> str:
+    """
+    Make one model call and return the raw, stripped completion text, within
+    the service-wide limits on simultaneous and daily calls.
+    """
+    calls_today = await anonymous_usage_tracker.count_model_call()
+    if calls_today > settings.model_daily_call_limit:
+        if calls_today == settings.model_daily_call_limit + 1:
+            logger.error(
+                "Daily model call limit of %d reached; translations refused until midnight UTC",
+                settings.model_daily_call_limit,
+            )
+        raise ModelCapacityError("daily model call limit reached")
+
+    slots = _get_model_slots()
+    try:
+        await asyncio.wait_for(slots.acquire(), timeout=MODEL_SLOT_WAIT_SECONDS)
+    except TimeoutError:
+        raise ModelCapacityError("no free model slot") from None
+    try:
+        return await _call_model_unlimited(system_prompt, user_message, cache_key, temperature)
+    finally:
+        slots.release()
+
+
+async def _call_model_unlimited(
     system_prompt: str,
     user_message: str,
     cache_key: str,

@@ -80,6 +80,12 @@ def mock_anonymous_usage_tracker():
         ),
         patch.object(
             anonymous_usage_tracker,
+            "count_model_call",
+            new_callable=AsyncMock,
+            return_value=1,
+        ),
+        patch.object(
+            anonymous_usage_tracker,
             "get_usage",
             new_callable=AsyncMock,
             return_value=mock_result,

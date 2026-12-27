@@ -20,6 +20,16 @@ def client():
     return TestClient(app)
 
 
+
+@pytest.fixture(autouse=True)
+def fresh_health_cache():
+    """Each test computes the health answer itself instead of reusing a cached one."""
+    from app.api.routes import health
+
+    health._cached = None
+    yield
+    health._cached = None
+
 class TestHealthEndpoint:
     """Tests for GET /api/health endpoint."""
 
@@ -115,3 +125,23 @@ class TestHealthEndpoint:
 
             data = response.json()
             assert data["version"] == "0.1.0"
+
+
+
+class TestHealthIsCached:
+    """Repeated calls share one check of the dependencies (helvetra/backend#153)."""
+
+    def test_second_call_does_not_check_again(self, client):
+        from unittest.mock import AsyncMock, patch
+
+        with (
+            patch("app.api.routes.health.check_database", new_callable=AsyncMock,
+                  return_value="ok") as db,
+            patch("app.api.routes.health.check_redis", new_callable=AsyncMock,
+                  return_value="ok"),
+            patch("app.api.routes.health.check_translation_api", new_callable=AsyncMock,
+                  return_value="ok"),
+        ):
+            client.get("/api/health")
+            client.get("/api/health")
+        assert db.await_count == 1
