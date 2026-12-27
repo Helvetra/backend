@@ -3,6 +3,7 @@ Translation endpoint.
 Handles text translation requests between supported languages.
 """
 
+import asyncio
 import logging
 import time
 
@@ -21,6 +22,8 @@ from app.schemas.translate import (
     TranslateResponse,
 )
 from app.services.apple_storekit import AppleTransaction, active_transaction_from_header
+from app.services.glossary import applicable_entries
+from app.services.glossary_matching import AppliedTerm, select_terms
 from app.services.subscription import (
     UsageReservation,
     bind_apple_purchase,
@@ -154,6 +157,29 @@ async def _resolve_tier(
         subscription_tier = purchase.tier
 
     return get_user_tier(user, subscription_tier, is_ios_client)
+
+
+async def _glossary_terms(
+    user: User | None, db: AsyncSession, wanted: bool, source_lang: str, target_lang: str, text: str
+) -> list[AppliedTerm]:
+    """The signed-in user's glossary terms that apply to this text (helvetra/backend#171)."""
+    if user is None or not wanted:
+        return []
+    entries = await applicable_entries(db, user.id)
+    if not entries:
+        return []
+    if len(entries) > 500:
+        # Matching thousands of entries takes tens of milliseconds; keep it
+        # off the event loop.
+        return await asyncio.to_thread(select_terms, entries, source_lang, target_lang, text)
+    return select_terms(entries, source_lang, target_lang, text)
+
+
+def _glossary_payload(terms: list[AppliedTerm]) -> list[dict]:
+    """The applied terms as returned to clients, so they can show them."""
+    return [
+        {"source": t.source, "target": t.target, "keep": t.keep, "found": t.found} for t in terms
+    ]
 
 
 async def _enforce_unverified_limits(
@@ -355,6 +381,9 @@ async def translate(
     text_length = len(request.text)
     reservation = await _enforce_limits(tier, config, text_length, http_request, user, db)
 
+    terms = await _glossary_terms(
+        user, db, request.glossary, request.source_lang, request.target_lang, request.text
+    )
     result = await translate_reserved_or_http_error(
         translate_text(
             text=request.text,
@@ -362,6 +391,7 @@ async def translate(
             target_lang=request.target_lang,
             formality=request.formality,
             dialect=request.dialect,
+            glossary_terms=terms,
         ),
         db,
         user.id if user else None,
@@ -375,6 +405,8 @@ async def translate(
     }
     if result.detected_source_lang:
         response_data["detected_source_lang"] = result.detected_source_lang
+    if terms:
+        response_data["glossary_terms"] = _glossary_payload(terms)
 
     return TranslateResponse(
         success=True,
@@ -473,6 +505,9 @@ async def translate_partial(
         tier, config, segment_length, http_request, user, db, text_length=text_length
     )
 
+    terms = await _glossary_terms(
+        user, db, request.glossary, request.source_lang, request.target_lang, request.segment
+    )
     result = await translate_reserved_or_http_error(
         translate_segment(
             segment=request.segment,
@@ -482,6 +517,7 @@ async def translate_partial(
             context_after=request.context_after,
             formality=request.formality,
             dialect=request.dialect,
+            glossary_terms=terms,
         ),
         db,
         user.id if user else None,
@@ -494,6 +530,7 @@ async def translate_partial(
             "translation": result.translation,
             "source_lang": request.source_lang,
             "target_lang": request.target_lang,
+            **({"glossary_terms": _glossary_payload(terms)} if terms else {}),
         },
         meta={
             "characters": segment_length,
