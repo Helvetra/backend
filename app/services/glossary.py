@@ -9,6 +9,7 @@ import io
 import uuid
 from dataclasses import dataclass, field
 
+from cachetools import TTLCache
 from sqlalchemy import String, cast, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +27,37 @@ PAID_ENTRY_LIMIT = 10_000
 MAX_FORM_LENGTH = 200
 MAX_IMPORT_BYTES = 2_000_000
 LANGUAGE_ORDER = [lang["code"] for lang in SUPPORTED_LANGUAGES]
+
+
+# The entries used for translation, per user, kept briefly so a typing user
+# does not reload a large glossary on every request. Any change to a user's
+# glossary drops their cached copy.
+_applied_cache: TTLCache = TTLCache(maxsize=2000, ttl=120)
+
+
+def _forget(user_id: uuid.UUID) -> None:
+    """Drop the cached entries of a user after their glossary changed."""
+    _applied_cache.pop(user_id, None)
+
+
+async def applicable_entries(db: AsyncSession, user_id: uuid.UUID) -> list[GlossaryEntry]:
+    """
+    The entries used when translating: the oldest ones, up to the plan's
+    limit. After a downgrade the rest stay stored but are not applied.
+    """
+    cached = _applied_cache.get(user_id)
+    if cached is not None:
+        return cached
+    limit = await entry_limit(db, user_id)
+    rows = await db.execute(
+        select(GlossaryEntry)
+        .where(GlossaryEntry.user_id == user_id)
+        .order_by(GlossaryEntry.created_at, GlossaryEntry.id)
+        .limit(limit)
+    )
+    entries = list(rows.scalars().all())
+    _applied_cache[user_id] = entries
+    return entries
 
 
 class GlossaryError(Exception):
@@ -100,6 +132,7 @@ async def create_entry(
     db: AsyncSession, user_id: uuid.UUID, forms: dict[str, str], keep_untranslated: bool
 ) -> GlossaryEntry:
     """Add an entry, within the plan's limit and without duplicating a term."""
+    _forget(user_id)
     cleaned = clean_forms(forms, keep_untranslated)
     limit = await entry_limit(db, user_id)
     if await count_entries(db, user_id) >= limit:
@@ -137,6 +170,7 @@ async def update_entry(
     keep_untranslated: bool,
 ) -> GlossaryEntry:
     """Replace an entry's forms."""
+    _forget(user_id)
     entry = await get_entry(db, user_id, entry_id)
     cleaned = clean_forms(forms, keep_untranslated)
     if await _find_duplicate(db, user_id, cleaned, entry.id):
@@ -150,12 +184,14 @@ async def update_entry(
 
 async def delete_entry(db: AsyncSession, user_id: uuid.UUID, entry_id: uuid.UUID) -> None:
     """Remove one entry."""
+    _forget(user_id)
     await db.delete(await get_entry(db, user_id, entry_id))
     await db.flush()
 
 
 async def delete_all(db: AsyncSession, user_id: uuid.UUID) -> int:
     """Remove every entry of the user; return how many there were."""
+    _forget(user_id)
     result = await db.execute(delete(GlossaryEntry).where(GlossaryEntry.user_id == user_id))
     return result.rowcount or 0
 
@@ -213,6 +249,7 @@ async def import_csv(db: AsyncSession, user_id: uuid.UUID, text: str) -> ImportR
     keep column. Invalid or duplicate rows are skipped and reported; import
     stops at the plan's limit.
     """
+    _forget(user_id)
     if len(text.encode()) > MAX_IMPORT_BYTES:
         raise GlossaryError("GLOSSARY_IMPORT_TOO_LARGE", "The file is larger than 2 MB.")
     reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))

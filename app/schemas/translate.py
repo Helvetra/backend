@@ -44,6 +44,10 @@ class TranslateRequest(BaseModel):
     dialect: SwissDialect | None = Field(
         default=None, description="Swiss German dialect (only used when target_lang is gsw)"
     )
+    glossary: bool = Field(
+        default=True,
+        description="Apply the signed-in user's glossary (ignored without an account)",
+    )
 
 
 class PartialTranslateRequest(BaseModel):
@@ -61,6 +65,10 @@ class PartialTranslateRequest(BaseModel):
     target_lang: str = Field(..., min_length=2, max_length=3)
     formality: Literal["informal", "formal", "auto"] = Field(default="auto")
     dialect: SwissDialect | None = Field(default=None)
+    glossary: bool = Field(
+        default=True,
+        description="Apply the signed-in user's glossary (ignored without an account)",
+    )
 
 
 class TranslateResponse(BaseModel):

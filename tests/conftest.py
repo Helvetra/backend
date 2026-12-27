@@ -41,6 +41,15 @@ def mock_rate_limiter():
 
 
 @pytest.fixture(autouse=True)
+def no_glossary():
+    """Signed-in test users have an empty glossary unless a test gives them one."""
+    with patch(
+        "app.api.routes.translate.applicable_entries", new_callable=AsyncMock, return_value=[]
+    ):
+        yield
+
+
+@pytest.fixture(autouse=True)
 def mock_anonymous_usage_tracker():
     """Auto-mock anonymous usage tracking to avoid Redis dependency.
 
