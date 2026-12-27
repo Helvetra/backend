@@ -39,6 +39,8 @@ class User(Base):
 
     __table_args__ = (
         Index("ix_users_email", "email"),
+        # One account per address, ignoring case (helvetra/backend#151).
+        Index("ux_users_email_lower", func.lower(email), unique=True),
         Index("ix_users_apple_id", "apple_id"),
         Index("ix_users_stripe_customer_id", "stripe_customer_id"),
     )
