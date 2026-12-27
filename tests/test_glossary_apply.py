@@ -108,7 +108,7 @@ def test_swiss_german_note_repeats_the_dialect():
 
 
 def test_auto_detect_with_glossary_ends_with_the_json_format(client, httpx_mock: HTTPXMock):
-    """With detection, a glossary must not make the model drop the JSON answer (found in testing)."""
+    """With detection, a glossary must not make the model drop the JSON answer."""
     httpx_mock.add_response(
         json=completion('{"translation": "Der Gemeindepräsident.", "detected_lang": "en"}')
     )
