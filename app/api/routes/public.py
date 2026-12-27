@@ -105,6 +105,10 @@ class PublicGlossaryTerm(BaseModel):
     source: str = Field(..., examples=["town council"])
     target: str = Field(..., examples=["Gemeinderat"])
     keep: bool = Field(..., description="Kept as written instead of translated.")
+    found: str | None = Field(
+        default=None,
+        description="How the term was written in the text, when it differed (a small typo).",
+    )
 
 
 class PublicTranslateResponse(BaseModel):
@@ -398,7 +402,8 @@ async def public_translate(
         detected_source_lang=result.detected_source_lang,
         characters=text_length,
         glossary_terms=[
-            PublicGlossaryTerm(source=t.source, target=t.target, keep=t.keep) for t in terms
+            PublicGlossaryTerm(source=t.source, target=t.target, keep=t.keep, found=t.found)
+            for t in terms
         ],
     )
 

@@ -64,3 +64,29 @@ class TestSelectTerms:
         entries = [entry({"de": "Krankenkasse", "fr": "caisse maladie", "it": "cassa malati"})]
         terms = select_terms(entries, "auto", "it", "La caisse maladie paie.")
         assert [(t.source, t.target) for t in terms] == [("caisse maladie", "cassa malati")]
+
+
+class TestSmallTypos:
+    """A longer term written with a small typo still applies (owner's test, 2026-12-27)."""
+
+    def test_missing_letter_in_a_phrase(self):
+        entries = [entry({"fr": "coup de pompe", "de": "Pumpenschlag"})]
+        terms = select_terms(entries, "fr", "de", "J'ai un cou de pompe.")
+        assert terms[0].source == "coup de pompe" and terms[0].found == "cou de pompe"
+
+    def test_swapped_and_wrong_letters(self):
+        entries = [entry({"de": "Krankenkasse", "it": "cassa malati"})]
+        assert select_terms(entries, "de", "it", "Die Krankenkase zahlt.")[0].found == "Krankenkase"
+        assert select_terms(entries, "de", "it", "Die Krnakenkasse zahlt.")[0].found
+
+    def test_short_terms_need_exact_spelling(self):
+        entries = [entry({"de": "Bern", "fr": "Berne"}), entry({"de": "Velo", "fr": "vélo"})]
+        assert select_terms(entries, "de", "fr", "Born und Vela.") == []
+
+    def test_unrelated_words_do_not_match(self):
+        entries = [entry({"de": "Gemeinderat", "fr": "conseil communal"})]
+        assert select_terms(entries, "de", "fr", "Der Gemeindebau ist neu.") == []
+
+    def test_exact_spelling_has_no_variant(self):
+        entries = [entry({"fr": "coup de pompe", "de": "Pumpenschlag"})]
+        assert select_terms(entries, "fr", "de", "Un coup de pompe.")[0].found is None

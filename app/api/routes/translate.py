@@ -177,7 +177,9 @@ async def _glossary_terms(
 
 def _glossary_payload(terms: list[AppliedTerm]) -> list[dict]:
     """The applied terms as returned to clients, so they can show them."""
-    return [{"source": t.source, "target": t.target, "keep": t.keep} for t in terms]
+    return [
+        {"source": t.source, "target": t.target, "keep": t.keep, "found": t.found} for t in terms
+    ]
 
 
 async def _enforce_unverified_limits(

@@ -753,10 +753,15 @@ def glossary_note(terms, target_lang: str, dialect: str | None) -> str:
     lines = []
     for term in terms:
         source = neutralize_reference_text(term.source)
+        # A term found with a typo is named as written in the text, so the
+        # model knows which words it refers to.
+        written = (
+            f"{neutralize_reference_text(term.found)} (meaning {source})" if term.found else source
+        )
         if term.keep:
-            lines.append(f"- {source} → keep exactly as written: {source}")
+            lines.append(f"- {written} → keep exactly as written: {source}")
         else:
-            lines.append(f"- {source} → {neutralize_reference_text(term.target)}")
+            lines.append(f"- {written} → {neutralize_reference_text(term.target)}")
     if target_lang == "gsw":
         name = SWISS_DIALECTS.get(dialect or "", "Swiss German")
         return (
