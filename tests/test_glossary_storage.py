@@ -110,3 +110,31 @@ class TestEndpoints:
             headers={"Content-Type": "text/csv"},
         )
         assert r.status_code == 413
+
+
+class TestPublicApi:
+    """API customers manage the glossary with their key (helvetra/backend#173)."""
+
+    def test_api_key_reaches_the_glossary(self):
+        from app.api.dependencies import get_current_user_from_api_key
+
+        user = SimpleNamespace(id=uuid4())
+        app.dependency_overrides[get_current_user_from_api_key] = lambda: (user, SimpleNamespace())
+        app.dependency_overrides[get_db] = lambda: AsyncMock()
+        try:
+            with (
+                patch.object(
+                    glossary, "list_entries", new_callable=AsyncMock, return_value=([], 0)
+                ),
+                patch.object(glossary, "entry_limit", new_callable=AsyncMock, return_value=10_000),
+                patch.object(glossary, "count_entries", new_callable=AsyncMock, return_value=0),
+            ):
+                r = TestClient(app).get("/api/public/v1/glossary", headers={"X-API-Key": "k"})
+        finally:
+            app.dependency_overrides.clear()
+        assert r.status_code == 200 and r.json()["max_entries"] == 10_000
+
+    def test_documented_in_the_public_reference(self):
+        schema = TestClient(app).get("/api/public/v1/openapi.json").json()
+        assert "/api/public/v1/glossary" in schema["paths"]
+        assert "/api/v1/glossary" not in schema["paths"]

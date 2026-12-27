@@ -43,8 +43,11 @@ def mock_rate_limiter():
 @pytest.fixture(autouse=True)
 def no_glossary():
     """Signed-in test users have an empty glossary unless a test gives them one."""
-    with patch(
-        "app.api.routes.translate.applicable_entries", new_callable=AsyncMock, return_value=[]
+    with (
+        patch(
+            "app.api.routes.translate.applicable_entries", new_callable=AsyncMock, return_value=[]
+        ),
+        patch("app.api.routes.public.applicable_entries", new_callable=AsyncMock, return_value=[]),
     ):
         yield
 

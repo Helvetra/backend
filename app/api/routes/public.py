@@ -19,6 +19,8 @@ from app.models.subscription import SubscriptionProduct
 from app.models.user import User
 from app.schemas.translate import SUPPORTED_LANGUAGE_CODES, SUPPORTED_LANGUAGES
 from app.services.api_key import get_usable_b2b_subscription
+from app.services.glossary import applicable_entries
+from app.services.glossary_matching import select_terms
 from app.services.stripe_b2b import (
     generate_meter_idempotency_key,
     report_translation_meter_event,
@@ -88,6 +90,21 @@ class PublicTranslateRequest(BaseModel):
         ),
         examples=["bern"],
     )
+    glossary: bool = Field(
+        default=True,
+        description=(
+            "Apply your glossary: terms you defined are translated your way, "
+            "or kept as written. Manage it under `/glossary`."
+        ),
+    )
+
+
+class PublicGlossaryTerm(BaseModel):
+    """A glossary term that was applied to the translation."""
+
+    source: str = Field(..., examples=["town council"])
+    target: str = Field(..., examples=["Gemeinderat"])
+    keep: bool = Field(..., description="Kept as written instead of translated.")
 
 
 class PublicTranslateResponse(BaseModel):
@@ -121,6 +138,10 @@ class PublicTranslateResponse(BaseModel):
             "monthly quota."
         ),
         examples=[42],
+    )
+    glossary_terms: list[PublicGlossaryTerm] = Field(
+        default_factory=list,
+        description="Glossary terms that occurred in the text and were applied.",
     )
 
 
@@ -331,6 +352,12 @@ async def public_translate(
     # is billed for a failed request (helvetra/backend#103). Failures map to
     # the same structured errors as the web routes (helvetra/backend#132);
     # anything unexpected is a generic 500 that never echoes internals.
+    terms = []
+    if request.glossary:
+        terms = select_terms(
+            await applicable_entries(db, user.id),
+            request.source_lang, request.target_lang, request.text,
+        )
     result = await translate_reserved_or_http_error(
         translate_text(
             text=request.text,
@@ -338,6 +365,7 @@ async def public_translate(
             target_lang=request.target_lang,
             formality=request.formality,
             dialect=request.dialect,
+            glossary_terms=terms,
         ),
         db,
         user.id,
@@ -369,6 +397,9 @@ async def public_translate(
         target_lang=request.target_lang,
         detected_source_lang=result.detected_source_lang,
         characters=text_length,
+        glossary_terms=[
+            PublicGlossaryTerm(source=t.source, target=t.target, keep=t.keep) for t in terms
+        ],
     )
 
 

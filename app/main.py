@@ -101,6 +101,7 @@ app.include_router(webhooks.router, prefix="/api/v1", tags=["Webhooks"])
 
 # B2B Public API — separate prefix, API key auth
 app.include_router(public.router, prefix="/api/public/v1", tags=["Public API"])
+app.include_router(glossary.public_router, prefix="/api/public/v1", tags=["Public API"])
 
 # Hosted developer documentation for the public API (always on in prod;
 # the consumer /docs and /redoc remain debug-only).

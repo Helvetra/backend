@@ -8,7 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies import get_current_user
+from app.api.dependencies import get_current_user, get_current_user_from_api_key
 from app.core.database import get_db
 from app.models.user import User
 from app.schemas.glossary import (
@@ -18,8 +18,6 @@ from app.schemas.glossary import (
     GlossaryListOut,
 )
 from app.services import glossary
-
-router = APIRouter(prefix="/glossary")
 
 # HTTP status per error code.
 _STATUS = {
@@ -48,115 +46,133 @@ def _out(entry) -> GlossaryEntryOut:
     )
 
 
-@router.get("", response_model=GlossaryListOut)
-async def list_glossary(
-    q: str | None = Query(default=None, max_length=100),
-    offset: int = Query(default=0, ge=0),
-    limit: int = Query(default=100, ge=1, le=500),
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> GlossaryListOut:
-    """List the user's glossary entries, with the plan's limit."""
-    entries, total = await glossary.list_entries(db, user.id, q, offset, limit)
-    max_entries = await glossary.entry_limit(db, user.id)
-    stored = total if not q else await glossary.count_entries(db, user.id)
-    return GlossaryListOut(
-        entries=[_out(e) for e in entries],
-        total=total,
-        max_entries=max_entries,
-        applied_entries=min(stored, max_entries),
-    )
+def build_router(user_dependency) -> APIRouter:
+    """
+    The glossary endpoints, for the website and app (signed-in users) and for
+    the public API (API keys); `user_dependency` resolves the account.
+    """
+    router = APIRouter(prefix="/glossary")
 
-
-@router.post("", response_model=GlossaryEntryOut, status_code=status.HTTP_201_CREATED)
-async def create_glossary_entry(
-    body: GlossaryEntryIn,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> GlossaryEntryOut:
-    """Add an entry."""
-    try:
-        entry = await glossary.create_entry(db, user.id, body.forms, body.keep_untranslated)
-    except glossary.GlossaryError as error:
-        raise _http_error(error) from None
-    await db.commit()
-    return _out(entry)
-
-
-@router.put("/{entry_id}", response_model=GlossaryEntryOut)
-async def update_glossary_entry(
-    entry_id: UUID,
-    body: GlossaryEntryIn,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> GlossaryEntryOut:
-    """Replace an entry's forms."""
-    try:
-        entry = await glossary.update_entry(
-            db, user.id, entry_id, body.forms, body.keep_untranslated
+    @router.get("", response_model=GlossaryListOut)
+    async def list_glossary(
+        q: str | None = Query(default=None, max_length=100),
+        offset: int = Query(default=0, ge=0),
+        limit: int = Query(default=100, ge=1, le=500),
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> GlossaryListOut:
+        """List the user's glossary entries, with the plan's limit."""
+        entries, total = await glossary.list_entries(db, user.id, q, offset, limit)
+        max_entries = await glossary.entry_limit(db, user.id)
+        stored = total if not q else await glossary.count_entries(db, user.id)
+        return GlossaryListOut(
+            entries=[_out(e) for e in entries],
+            total=total,
+            max_entries=max_entries,
+            applied_entries=min(stored, max_entries),
         )
-    except glossary.GlossaryError as error:
-        raise _http_error(error) from None
-    await db.commit()
-    return _out(entry)
 
 
-@router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_glossary_entry(
-    entry_id: UUID,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """Remove an entry."""
-    try:
-        await glossary.delete_entry(db, user.id, entry_id)
-    except glossary.GlossaryError as error:
-        raise _http_error(error) from None
-    await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    @router.post("", response_model=GlossaryEntryOut, status_code=status.HTTP_201_CREATED)
+    async def create_glossary_entry(
+        body: GlossaryEntryIn,
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> GlossaryEntryOut:
+        """Add an entry."""
+        try:
+            entry = await glossary.create_entry(db, user.id, body.forms, body.keep_untranslated)
+        except glossary.GlossaryError as error:
+            raise _http_error(error) from None
+        await db.commit()
+        return _out(entry)
 
 
-@router.delete("", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_glossary(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """Remove every entry."""
-    await glossary.delete_all(db, user.id)
-    await db.commit()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
+    @router.put("/{entry_id}", response_model=GlossaryEntryOut)
+    async def update_glossary_entry(
+        entry_id: UUID,
+        body: GlossaryEntryIn,
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> GlossaryEntryOut:
+        """Replace an entry's forms."""
+        try:
+            entry = await glossary.update_entry(
+                db, user.id, entry_id, body.forms, body.keep_untranslated
+            )
+        except glossary.GlossaryError as error:
+            raise _http_error(error) from None
+        await db.commit()
+        return _out(entry)
 
 
-@router.get("/export")
-async def export_glossary(
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> Response:
-    """Download the glossary as CSV."""
-    return Response(
-        content=await glossary.export_csv(db, user.id),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="helvetra-glossary.csv"'},
-    )
+    @router.delete("/{entry_id}", status_code=status.HTTP_204_NO_CONTENT)
+    async def delete_glossary_entry(
+        entry_id: UUID,
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> Response:
+        """Remove an entry."""
+        try:
+            await glossary.delete_entry(db, user.id, entry_id)
+        except glossary.GlossaryError as error:
+            raise _http_error(error) from None
+        await db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/import", response_model=GlossaryImportOut)
-async def import_glossary(
-    request: Request,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-) -> GlossaryImportOut:
-    """Add entries from CSV sent as the request body, with language codes as column names."""
-    raw = await request.body()
-    if len(raw) > glossary.MAX_IMPORT_BYTES:
-        raise _http_error(
-            glossary.GlossaryError("GLOSSARY_IMPORT_TOO_LARGE", "The file is larger than 2 MB.")
+    @router.delete("", status_code=status.HTTP_204_NO_CONTENT)
+    async def delete_glossary(
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> Response:
+        """Remove every entry."""
+        await glossary.delete_all(db, user.id)
+        await db.commit()
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+    @router.get("/export")
+    async def export_glossary(
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> Response:
+        """Download the glossary as CSV."""
+        return Response(
+            content=await glossary.export_csv(db, user.id),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="helvetra-glossary.csv"'},
         )
-    try:
-        result = await glossary.import_csv(db, user.id, raw.decode("utf-8", errors="replace"))
-    except glossary.GlossaryError as error:
-        raise _http_error(error) from None
-    await db.commit()
-    return GlossaryImportOut(
-        created=result.created, skipped=result.skipped, problems=result.problems
-    )
+
+
+    @router.post("/import", response_model=GlossaryImportOut)
+    async def import_glossary(
+        request: Request,
+        user: User = Depends(user_dependency),
+        db: AsyncSession = Depends(get_db),
+    ) -> GlossaryImportOut:
+        """Add entries from CSV sent as the request body, with language codes as column names."""
+        raw = await request.body()
+        if len(raw) > glossary.MAX_IMPORT_BYTES:
+            raise _http_error(
+                glossary.GlossaryError("GLOSSARY_IMPORT_TOO_LARGE", "The file is larger than 2 MB.")
+            )
+        try:
+            result = await glossary.import_csv(db, user.id, raw.decode("utf-8", errors="replace"))
+        except glossary.GlossaryError as error:
+            raise _http_error(error) from None
+        await db.commit()
+        return GlossaryImportOut(
+            created=result.created, skipped=result.skipped, problems=result.problems
+        )
+
+    return router
+
+
+async def _api_key_user(auth=Depends(get_current_user_from_api_key)) -> User:
+    """The account behind an API key (helvetra/backend#173)."""
+    return auth[0]
+
+
+router = build_router(get_current_user)
+public_router = build_router(_api_key_user)
