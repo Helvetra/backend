@@ -13,6 +13,7 @@ from app.api.routes import (
     api_keys,
     auth,
     feedback,
+    glossary,
     health,
     languages,
     payments,
@@ -95,6 +96,7 @@ app.include_router(feedback.router, prefix="/api/v1", tags=["Feedback"])
 app.include_router(subscription.router, prefix="/api/v1", tags=["Subscription"])
 app.include_router(payments.router, prefix="/api/v1", tags=["Payments"])
 app.include_router(api_keys.router, prefix="/api/v1", tags=["API Keys"])
+app.include_router(glossary.router, prefix="/api/v1", tags=["Glossary"])
 app.include_router(webhooks.router, prefix="/api/v1", tags=["Webhooks"])
 
 # B2B Public API — separate prefix, API key auth
