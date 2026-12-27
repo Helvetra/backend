@@ -12,10 +12,10 @@ from app.api.dependencies import client_network, get_client_ip
 
 
 @pytest.mark.parametrize("address,expected", [
-    ("85.195.238.74", "85.195.238.74"),
+    ("203.0.113.74", "203.0.113.74"),
     ("2001:1600:18:103:a1b2:c3d4:e5f6:7788", "2001:1600:18:103::/64"),
     ("2001:1600:18:103::4", "2001:1600:18:103::/64"),
-    ("::ffff:85.195.238.74", "85.195.238.74"),  # IPv4-mapped IPv6
+    ("::ffff:203.0.113.74", "203.0.113.74"),  # IPv4-mapped IPv6
     ("unknown", "unknown"),
 ])
 def test_client_network(address, expected):

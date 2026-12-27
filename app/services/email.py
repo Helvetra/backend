@@ -9,6 +9,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 
 from app.config import get_settings
+from app.services.audit_log import mask_email
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -385,7 +386,7 @@ class EmailService:
                     msg.as_string(),
                 )
 
-            logger.info(f"Email sent successfully to {to_email}")
+            logger.info("Email sent to %s", mask_email(to_email))
             return True
 
         except smtplib.SMTPAuthenticationError:

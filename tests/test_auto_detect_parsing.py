@@ -84,3 +84,38 @@ class TestAutoDetectRoute:
 
         assert response.status_code == 422
         assert response.json()["error"]["code"] == "UNPARSEABLE_OUTPUT"
+
+
+class TestDetectedLanguageIsChecked:
+    """The detected language is returned only when it is a supported code (helvetra/backend#154)."""
+
+    def _translate(self, httpx_mock, content):
+        import asyncio
+
+        from app.services.translation import translate_text
+
+        httpx_mock.add_response(
+            json={"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        )
+        return asyncio.run(translate_text(text="Hello world, how are you today?",
+                                          source_lang="auto", target_lang="de"))
+
+    def test_long_detected_lang_is_not_returned(self, httpx_mock):
+        injected = '{"translation": "Hallo Welt", "detected_lang": "' + "x" * 1500 + '"}'
+        result = self._translate(httpx_mock, injected)
+        assert result.detected_source_lang in (None, "en")
+
+    def test_supported_code_is_kept(self, httpx_mock):
+        result = self._translate(httpx_mock, '{"translation": "Hallo Welt", "detected_lang": "en"}')
+        assert result.detected_source_lang == "en"
+
+    def test_non_string_translation_is_unparseable_not_a_crash(self):
+        import pytest
+
+        from app.services.translation import (
+            TranslationValidationError,
+            _parse_auto_detect_response,
+        )
+
+        with pytest.raises(TranslationValidationError):
+            _parse_auto_detect_response('{"translation": {"a": 1}, "detected_lang": "en"}')

@@ -13,7 +13,8 @@ from dataclasses import dataclass
 import httpx
 
 from app.config import get_settings
-from app.services.language_detection import validate_llm_detection
+from app.schemas.translate import SUPPORTED_LANGUAGE_CODES
+from app.services.language_detection import detect_language, validate_llm_detection
 
 logger = logging.getLogger(__name__)
 
@@ -393,7 +394,7 @@ def validate_translation_output(source: str, target: str) -> None:
         src_name, tgt_name = substitution
         raise TranslationValidationError(
             code="NAME_SUBSTITUTION",
-            detail=f"Salutation name changed from {src_name!r} to {tgt_name!r}",
+            detail="Salutation name changed between source and translation",
         )
 
     new_placeholders = _find_placeholders(target) - _find_placeholders(source)
@@ -518,10 +519,16 @@ def _parse_auto_detect_response(content: str) -> tuple[str, str]:
     # Try standard JSON parsing first
     try:
         result = json.loads(cleaned)
-        translation = result.get("translation", "")
-        detected_lang = result.get("detected_lang", "")
-        if translation and detected_lang:
-            return translation, detected_lang
+        if isinstance(result, dict):
+            translation = result.get("translation", "")
+            detected_lang = result.get("detected_lang", "")
+            # Both must be text: anything else is unparseable output, not a
+            # server error (helvetra/backend#154).
+            if (
+                isinstance(translation, str) and isinstance(detected_lang, str)
+                and translation and detected_lang
+            ):
+                return translation, detected_lang
     except json.JSONDecodeError:
         pass
 
@@ -550,7 +557,7 @@ def _parse_auto_detect_response(content: str) -> tuple[str, str]:
     # attempt is regenerated once. See helvetra/backend#133.
     raise TranslationValidationError(
         code="UNPARSEABLE_OUTPUT",
-        detail=f"Auto-detect response is not the expected JSON: {content[:100]!r}",
+        detail=f"Auto-detect response is not the expected JSON ({len(content)} chars)",
     )
 
 
@@ -663,13 +670,13 @@ def _validate_output(source: str, translation: str) -> None:
     # bites on genuinely oversized outputs.
     max_translation_length = max(len(source) * 3, len(source) + 80)
     if len(translation) > max_translation_length:
+        # Lengths only: the output is the user's text in translation, and
+        # translations are never stored (helvetra/backend#163).
         logger.warning(
-            "Suspicious output rejected: input=%d chars, output=%d chars, "
-            "limit=%d. Output sample: %r",
+            "Suspicious output rejected: input=%d chars, output=%d chars, limit=%d",
             len(source),
             len(translation),
             max_translation_length,
-            translation[:200],
         )
         raise TranslationValidationError(
             code="SUSPICIOUS_OUTPUT",
@@ -706,6 +713,13 @@ async def _attempt_translation(
         detected_source_lang = validate_llm_detection(
             text, detected_source_lang, target_lang
         )
+        # The detected language goes back to the client as is, so only a
+        # supported code is accepted: otherwise it is a channel for arbitrary
+        # model output of any length (helvetra/backend#154).
+        if detected_source_lang not in SUPPORTED_LANGUAGE_CODES:
+            detected_source_lang = detect_language(text)
+            if detected_source_lang not in SUPPORTED_LANGUAGE_CODES:
+                detected_source_lang = None
     else:
         translation = raw_content
 
