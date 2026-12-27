@@ -88,6 +88,13 @@ async def create_checkout_session(
         logger.error(f"No Stripe price configured for {billing_period}")
         return CheckoutResponse(success=False, error="Price not configured")
 
+    current = await get_or_create_subscription(db, user.id)
+    if current.tier == SubscriptionTier.PRO and current.status in (
+        SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE
+    ):
+        # A second checkout would start a second, orphaned subscription.
+        return CheckoutResponse(success=False, error="Helvetra+ is already active on this account")
+
     try:
         customer_id = await get_or_create_stripe_customer(db, user)
 
@@ -196,11 +203,18 @@ async def _handle_checkout_completed(
         )
         new_tier = _B2B_TIER_TO_DB_TIER[b2b_tier]
         product_label = "B2B"
-    else:
+    elif _is_consumer_price(getattr(getattr(sub_item, "price", None), "id", None)):
         # Consumer Helvetra+ subscription
         subscription = await get_or_create_subscription(db, user.id)
         new_tier = SubscriptionTier.PRO
         product_label = "consumer"
+    else:
+        # Not a price this app sells: grant nothing rather than Helvetra+
+        # (helvetra/backend#157).
+        logger.error(
+            f"Checkout for subscription {stripe_sub_id} has an unknown price; nothing granted"
+        )
+        return False
 
     old_tier = subscription.tier
     subscription.tier = new_tier
@@ -264,12 +278,33 @@ async def _handle_trial_will_end(db: AsyncSession, event_data: Any) -> bool:
     return True
 
 
+def _invoice_subscription_id(invoice: Any) -> str | None:
+    """
+    Return the subscription an invoice belongs to, or None for a one-off
+    invoice. Newer API versions moved the reference from `invoice.subscription`
+    to `invoice.parent.subscription_details.subscription`; reading only the
+    old field made every renewal fail from May 2026 on (helvetra/backend#157).
+    """
+    data = invoice.to_dict() if hasattr(invoice, "to_dict") else dict(invoice)
+    details = (data.get("parent") or {}).get("subscription_details") or {}
+    reference = details.get("subscription") or data.get("subscription")
+    if isinstance(reference, dict):
+        reference = reference.get("id")
+    return reference or None
+
+
+def _is_consumer_price(price_id: str | None) -> bool:
+    """Whether a price is one of the configured Helvetra+ prices."""
+    known = {settings.stripe_price_monthly_id, settings.stripe_price_yearly_id} - {"", None}
+    return price_id in known
+
+
 async def _handle_invoice_payment_succeeded(
     db: AsyncSession, event_data: Any
 ) -> bool:
     """Renew subscription on successful invoice payment."""
     invoice = event_data.object
-    stripe_sub_id = invoice.subscription
+    stripe_sub_id = _invoice_subscription_id(invoice)
 
     if not stripe_sub_id:
         return True  # One-off invoice, not subscription-related
@@ -290,7 +325,7 @@ async def _handle_invoice_payment_succeeded(
     # Update period dates from the Stripe subscription
     stripe.api_key = settings.stripe_secret_key
     stripe_sub = stripe.Subscription.retrieve(stripe_sub_id)
-    sub_item = stripe_sub.items.data[0]
+    sub_item = _first_recurring_item(stripe_sub)
 
     subscription.status = SubscriptionStatus.ACTIVE
     subscription.current_period_start = datetime.fromtimestamp(
@@ -309,7 +344,7 @@ async def _handle_invoice_payment_failed(
 ) -> bool:
     """Mark subscription as past due on failed payment."""
     invoice = event_data.object
-    stripe_sub_id = invoice.subscription
+    stripe_sub_id = _invoice_subscription_id(invoice)
 
     if not stripe_sub_id:
         return True
@@ -378,6 +413,59 @@ async def _handle_subscription_deleted(
     return True
 
 
+# Stripe subscription states that still entitle to the plan. "past_due"
+# keeps access while Stripe retries the payment.
+_PAID_STATES = {"active": SubscriptionStatus.ACTIVE, "trialing": SubscriptionStatus.ACTIVE,
+                "past_due": SubscriptionStatus.PAST_DUE}
+_ENDED_STATES = {"canceled", "unpaid", "incomplete_expired"}
+
+
+async def _handle_subscription_updated(db: AsyncSession, event_data: Any) -> bool:
+    """
+    Keep status and billing period in line with Stripe whenever a
+    subscription changes (plan switch in the portal, payment problems,
+    renewal). A subscription that has ended is handled like a deletion.
+    """
+    stripe_sub = event_data.object
+    result = await db.execute(
+        select(Subscription).where(
+            Subscription.external_id == stripe_sub.id,
+            Subscription.source == SubscriptionSource.STRIPE,
+        )
+    )
+    subscription = result.scalar_one_or_none()
+    if not subscription:
+        return True  # not one of ours, or already ended
+
+    state = getattr(stripe_sub, "status", None)
+    if state in _ENDED_STATES:
+        return await _handle_subscription_deleted(db, event_data)
+    if state in _PAID_STATES:
+        subscription.status = _PAID_STATES[state]
+        item = _first_recurring_item(stripe_sub)
+        subscription.current_period_start = datetime.fromtimestamp(
+            item.current_period_start, tz=timezone.utc
+        )
+        subscription.current_period_end = datetime.fromtimestamp(
+            item.current_period_end, tz=timezone.utc
+        )
+    logger.info(f"Stripe subscription {subscription.id} is now {state}")
+    return True
+
+
+async def _handle_money_returned(event_type: str, event_data: Any) -> bool:
+    """
+    Refunds and disputes change nothing automatically: whether access ends
+    is a decision. They are logged at error level so they are noticed.
+    """
+    obj = event_data.object
+    logger.error(
+        f"Stripe {event_type}: customer {getattr(obj, 'customer', None)}, "
+        f"amount {getattr(obj, 'amount', None)} {getattr(obj, 'currency', '')}. Review access."
+    )
+    return True
+
+
 async def process_webhook(db: AsyncSession, event: Any) -> dict[str, Any]:
     """Route Stripe webhook events to the appropriate handler."""
     event_id = event.id
@@ -408,6 +496,10 @@ async def process_webhook(db: AsyncSession, event: Any) -> dict[str, Any]:
             success = await _handle_invoice_payment_failed(db, event_data)
         elif event_type == "customer.subscription.deleted":
             success = await _handle_subscription_deleted(db, event_data)
+        elif event_type == "customer.subscription.updated":
+            success = await _handle_subscription_updated(db, event_data)
+        elif event_type in ("charge.refunded", "charge.dispute.created"):
+            success = await _handle_money_returned(event_type, event_data)
         elif event_type == "customer.subscription.trial_will_end":
             success = await _handle_trial_will_end(db, event_data)
         else:
@@ -423,7 +515,9 @@ async def process_webhook(db: AsyncSession, event: Any) -> dict[str, Any]:
         logger.exception(f"Error processing Stripe webhook: {e}")
         webhook_event.error = str(e)
         await db.flush()
-        return {"success": False, "error": str(e)}
+        # "retry" makes the endpoint answer with an error, so Stripe sends
+        # the event again instead of considering it delivered.
+        return {"success": False, "error": str(e), "retry": True}
 
 
 async def cancel_stripe_subscription(external_id: str) -> bool:
