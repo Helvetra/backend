@@ -53,6 +53,11 @@ async def stripe_webhook(
 
     await db.commit()
 
+    # An unexpected failure answers 500, so Stripe retries the event later
+    # (helvetra/backend#157). The event row, with its error, is kept.
+    if result.get("retry"):
+        raise HTTPException(status_code=500, detail="Webhook processing failed")
+
     return {"status": "ok"}
 
 
