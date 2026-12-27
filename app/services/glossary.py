@@ -10,7 +10,7 @@ import uuid
 from dataclasses import dataclass, field
 
 from cachetools import TTLCache
-from sqlalchemy import String, cast, delete, func, or_, select
+from sqlalchemy import String, cast, delete, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.glossary import GlossaryEntry
@@ -201,8 +201,12 @@ async def list_entries(
 ) -> tuple[list[GlossaryEntry], int]:
     """A page of the user's entries, oldest first, optionally filtered by text."""
     query = select(GlossaryEntry).where(GlossaryEntry.user_id == user_id)
-    if search:
-        query = query.where(cast(GlossaryEntry.forms, String).ilike(f"%{search.strip()}%"))
+    if search and search.strip():
+        # Search the written forms only, not the language codes they are
+        # stored under, and treat % and _ as plain characters.
+        needle = search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        values = cast(func.jsonb_path_query_array(GlossaryEntry.forms, literal_column("'$.*'::jsonpath")), String)
+        query = query.where(values.ilike(f"%{needle}%", escape="\\"))
     total = int((await db.execute(select(func.count()).select_from(query.subquery()))).scalar_one())
     rows = await db.execute(
         query.order_by(GlossaryEntry.created_at, GlossaryEntry.id).offset(offset).limit(limit)
