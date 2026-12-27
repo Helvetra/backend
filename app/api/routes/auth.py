@@ -43,6 +43,7 @@ from app.services.csrf import (
     require_csrf,
     set_csrf_cookie,
 )
+from app.services.verification_grace import verification_deadline
 
 settings = get_settings()
 router = APIRouter(prefix="/auth")
@@ -125,6 +126,7 @@ async def register(
         id=user.id,
         email=user.email,
         email_verified=user.email_verified,
+        verification_deadline=verification_deadline(user),
         tier="free",
     ).model_dump()
 
@@ -286,6 +288,7 @@ async def login(
                     id=user.id,
                     email=user.email,
                     email_verified=user.email_verified,
+                    verification_deadline=verification_deadline(user),
                     tier=subscription.tier.value,
                 ).model_dump(),
                 "tokens": TokenResponse(
@@ -303,6 +306,7 @@ async def login(
                 id=user.id,
                 email=user.email,
                 email_verified=user.email_verified,
+                verification_deadline=verification_deadline(user),
                 tier=subscription.tier.value,
             ).model_dump(),
             "tokens": TokenResponse(
@@ -460,6 +464,7 @@ async def me(
                 id=current_user.id,
                 email=current_user.email,
                 email_verified=current_user.email_verified,
+                verification_deadline=verification_deadline(current_user),
                 tier=subscription.tier.value,
             ).model_dump(),
         },
@@ -683,6 +688,7 @@ async def apple_sign_in(
                     id=user.id,
                     email=user.email,
                     email_verified=user.email_verified,
+                    verification_deadline=verification_deadline(user),
                     tier=subscription.tier.value,
                 ).model_dump(),
                 "tokens": TokenResponse(
@@ -700,6 +706,7 @@ async def apple_sign_in(
                 id=user.id,
                 email=user.email,
                 email_verified=user.email_verified,
+                verification_deadline=verification_deadline(user),
                 tier=subscription.tier.value,
             ).model_dump(),
             "tokens": TokenResponse(

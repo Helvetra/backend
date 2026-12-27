@@ -3,6 +3,7 @@ Authentication request and response schemas.
 """
 
 import re
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field, field_validator
@@ -71,6 +72,9 @@ class UserResponse(BaseModel):
     email: str
     email_verified: bool
     tier: str
+    # When the 48-hour grace period for verifying the address ends; None once
+    # verified. Past it, the Basic plan's limits drop until verification.
+    verification_deadline: datetime | None = None
 
 
 class AuthResponse(BaseModel):

@@ -34,6 +34,9 @@ class TierLimitsResponse(BaseModel):
     period_limit: int
     period_type: str
     formality: bool
+    # True while the account's email verification is overdue and these are
+    # the reduced limits that apply until then (helvetra/backend#149).
+    verification_required: bool = False
 
 
 class AnonymousUsageResponse(BaseModel):

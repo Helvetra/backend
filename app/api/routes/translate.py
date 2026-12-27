@@ -34,6 +34,12 @@ from app.services.translation import (
     trim_partial_context,
 )
 from app.services.usage_tracker import ANONYMOUS_TRIAL_DAYS, anonymous_usage_tracker
+from app.services.verification_grace import (
+    UNVERIFIED_MAX_CHARS_PER_REQUEST,
+    UNVERIFIED_WEEKLY_LIMIT,
+    verification_overdue,
+    verification_required_message,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -150,6 +156,34 @@ async def _resolve_tier(
     return get_user_tier(user, subscription_tier, is_ios_client)
 
 
+async def _enforce_unverified_limits(
+    user: User, length: int, text_length: int, http_request: Request
+) -> None:
+    """
+    Hold an account past its verification grace period to the limits of a
+    visitor without account, until the address is verified
+    (helvetra/backend#149).
+    """
+    message = verification_required_message(http_request.headers.get("Accept-Language", ""))
+    detail = {
+        "code": "EMAIL_VERIFICATION_REQUIRED",
+        "message": message,
+        "limit": UNVERIFIED_MAX_CHARS_PER_REQUEST,
+        "weekly_limit": UNVERIFIED_WEEKLY_LIMIT,
+    }
+    if text_length > UNVERIFIED_MAX_CHARS_PER_REQUEST:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+    result = await anonymous_usage_tracker.check_and_record_unverified_usage(
+        str(user.id), length, UNVERIFIED_WEEKLY_LIMIT
+    )
+    if not result.allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={**detail, "characters_used": result.characters_used,
+                    "reset_at": result.reset_at},
+        )
+
+
 async def _enforce_limits(
     tier: Tier,
     config: TierConfig,
@@ -198,6 +232,9 @@ async def _enforce_limits(
                 "limit": config.max_chars_per_request,
             },
         )
+
+    if user is not None and tier == Tier.FREE and verification_overdue(user):
+        await _enforce_unverified_limits(user, length, text_length or length, http_request)
 
     reservation: UsageReservation | None = None
     if user is not None:

@@ -31,6 +31,11 @@ from app.schemas.subscription import (
 )
 from app.services.subscription import get_or_create_subscription, get_usage_status
 from app.services.usage_tracker import anonymous_usage_tracker
+from app.services.verification_grace import (
+    UNVERIFIED_MAX_CHARS_PER_REQUEST,
+    UNVERIFIED_WEEKLY_LIMIT,
+    verification_overdue,
+)
 
 router = APIRouter(prefix="/subscription")
 
@@ -69,6 +74,16 @@ async def get_tier_limits(
         tier = Tier.ANONYMOUS
 
     config = get_tier_config(tier)
+
+    if user and tier == Tier.FREE and verification_overdue(user):
+        return TierLimitsResponse(
+            tier=tier.value,
+            max_chars_per_request=UNVERIFIED_MAX_CHARS_PER_REQUEST,
+            period_limit=UNVERIFIED_WEEKLY_LIMIT,
+            period_type="weekly",
+            formality=config.formality,
+            verification_required=True,
+        )
 
     return TierLimitsResponse(
         tier=tier.value,
