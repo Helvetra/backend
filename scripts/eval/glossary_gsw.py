@@ -291,9 +291,8 @@ async def main(names):
     results = await asyncio.gather(*jobs)
     await t.close_model_client()
 
-    print(
-        f"{'variant':24} {'dialect kept':>13} {'terms used':>11}   (n={len(SENTENCES) * len(DIALECTS)})"
-    )
+    total = len(SENTENCES) * len(DIALECTS)
+    print(f"{'variant':24} {'dialect kept':>13} {'terms used':>11}   (n={total})")
     for name in names:
         rows = [r for r in results if r[0] == name]
         kept = sum(in_dialect(r[4]) for r in rows)
