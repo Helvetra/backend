@@ -525,21 +525,37 @@ async def delete_account(
     Cancels any active subscription before deletion.
     """
     from app.models.subscription import SubscriptionSource, SubscriptionStatus
-    from app.services.stripe_service import cancel_stripe_subscription
+    from app.services.stripe_service import (
+        cancel_all_customer_subscriptions,
+        cancel_stripe_subscription,
+    )
 
     client_ip = get_client_ip(http_request)
     user_agent = get_user_agent(http_request)
 
-    # Get user's subscription to check for active payment subscription
-    from app.services.subscription import get_or_create_subscription
+    # Stop all billing before the account goes: every subscription of the
+    # payment customer, consumer and API alike. If that fails the account is
+    # kept, so nobody is charged for an account that no longer exists
+    # (helvetra/backend#156). Subscriptions bought in the App Store can only
+    # be cancelled by the user in their Apple account.
+    if current_user.stripe_customer_id:
+        if not await cancel_all_customer_subscriptions(current_user.stripe_customer_id):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Your subscription could not be cancelled right now, so the account "
+                    "was not deleted. Please try again in a few minutes."
+                ),
+            )
+    else:
+        from app.services.subscription import get_or_create_subscription
 
-    subscription = await get_or_create_subscription(db, current_user.id)
-
-    # Cancel active subscription on the relevant provider. Legacy
-    # PAYREXX rows (status set to CANCELLED in the 2026-05-13 cleanup)
-    # are skipped; no new ones can be created.
-    if subscription.status == SubscriptionStatus.ACTIVE and subscription.external_id:
-        if subscription.source == SubscriptionSource.STRIPE:
+        subscription = await get_or_create_subscription(db, current_user.id)
+        if (
+            subscription.status == SubscriptionStatus.ACTIVE
+            and subscription.external_id
+            and subscription.source == SubscriptionSource.STRIPE
+        ):
             await cancel_stripe_subscription(subscription.external_id)
 
     # Log the deletion event before deleting

@@ -536,3 +536,36 @@ async def cancel_stripe_subscription(external_id: str) -> bool:
     except stripe.StripeError as e:
         logger.error(f"Error cancelling Stripe subscription {external_id}: {e}")
         return False
+
+
+# Subscription states in which Stripe will not charge again.
+_FINISHED_STATES = {"canceled", "incomplete_expired"}
+
+
+def _cancel_all_customer_subscriptions(customer_id: str) -> bool:
+    """Cancel every subscription of a customer that could still charge. Blocking."""
+    stripe.api_key = settings.stripe_secret_key
+    subscriptions = stripe.Subscription.list(customer=customer_id, status="all", limit=100)
+    for sub in subscriptions.auto_paging_iter():
+        if sub.status not in _FINISHED_STATES:
+            stripe.Subscription.cancel(sub.id)
+            logger.info(f"Cancelled Stripe subscription {sub.id} on account deletion")
+    return True
+
+
+async def cancel_all_customer_subscriptions(customer_id: str) -> bool:
+    """
+    Stop all billing for a customer: consumer and API subscriptions alike.
+    Returns False if anything could not be cancelled, so the caller can stop
+    instead of deleting an account that would keep being charged
+    (helvetra/backend#156). The customer record itself is kept, because
+    invoices must stay attached to it for bookkeeping.
+    """
+    if not settings.stripe_secret_key:
+        logger.error("Stripe secret key not configured; cannot cancel subscriptions")
+        return False
+    try:
+        return await asyncio.to_thread(_cancel_all_customer_subscriptions, customer_id)
+    except stripe.StripeError as e:
+        logger.error(f"Could not cancel subscriptions of customer {customer_id}: {e}")
+        return False
