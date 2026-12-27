@@ -13,8 +13,11 @@ from uuid import UUID
 import bcrypt
 import jwt
 from jwt import PyJWTError
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from app.models.user import User
 
 settings = get_settings()
 
@@ -95,3 +98,31 @@ def decode_access_token(token: str) -> UUID | None:
 def get_refresh_token_expiry() -> datetime:
     """Calculate expiry datetime for a new refresh token."""
     return datetime.now(timezone.utc) + timedelta(days=settings.refresh_token_expire_days)
+
+
+async def find_user_by_email(db: AsyncSession, email: str) -> User | None:
+    """
+    Find the account for an email address, ignoring upper and lower case
+    (helvetra/backend#151). If older data holds two accounts that differ only
+    in case, the exact spelling wins, otherwise the oldest account.
+    """
+    result = await db.execute(
+        select(User)
+        .where(func.lower(User.email) == email.lower())
+        .order_by(User.created_at)
+    )
+    users = list(result.scalars().all())
+    if not users:
+        return None
+    return next((u for u in users if u.email == email), users[0])
+
+
+# A real hash of a random password: checking a password against it takes as
+# long as checking a real account, so the answer time does not reveal
+# whether an account exists (helvetra/backend#151).
+_DUMMY_HASH = bcrypt.hashpw(secrets.token_bytes(16), bcrypt.gensalt()).decode()
+
+
+def burn_password_check(password: str) -> None:
+    """Spend the same time as a password check, for an address without account."""
+    verify_password(password, _DUMMY_HASH)

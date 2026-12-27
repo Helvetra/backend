@@ -14,6 +14,11 @@ os.environ.setdefault("REDIS_URL", "redis://localhost:6379")
 os.environ.setdefault("APERTUS_API_KEY", "test-key")
 os.environ.setdefault("APERTUS_API_BASE", "https://api.test.local")
 os.environ.setdefault("APERTUS_MODEL", "test-model")
+# Never reach the real mail server or payment provider from tests, whatever a
+# local .env contains: environment variables win over the .env file.
+os.environ["SMTP_USER"] = ""
+os.environ["SMTP_PASSWORD"] = ""
+os.environ["STRIPE_SECRET_KEY"] = ""
 
 
 @pytest.fixture(autouse=True)
