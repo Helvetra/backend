@@ -24,6 +24,23 @@ class RateLimitResult:
     retry_after: int | None = None  # Seconds until retry
 
 
+# KEYS: minute counter, day counter. ARGV: minute limit, day limit.
+# Counts the request in both windows only if both have room.
+# Returns {allowed, minute count, day count} after the call.
+_CHECK_AND_COUNT_LUA = """
+local minute = tonumber(redis.call("GET", KEYS[1]) or "0")
+local day = tonumber(redis.call("GET", KEYS[2]) or "0")
+if minute >= tonumber(ARGV[1]) or day >= tonumber(ARGV[2]) then
+    return {0, minute, day}
+end
+minute = redis.call("INCR", KEYS[1])
+if minute == 1 then redis.call("EXPIRE", KEYS[1], 60) end
+day = redis.call("INCR", KEYS[2])
+if day == 1 then redis.call("EXPIRE", KEYS[2], 86400) end
+return {1, minute, day}
+"""
+
+
 class RateLimiter:
     """Redis-based rate limiter with sliding window."""
 
@@ -34,9 +51,10 @@ class RateLimiter:
         self.day_limit = settings.rate_limit_per_day
 
     async def connect(self):
-        """Establish Redis connection."""
+        """Establish Redis connection and register the counting script."""
         if self.client is None:
             self.client = redis.from_url(settings.redis_url)
+            self._check_and_count = self.client.register_script(_CHECK_AND_COUNT_LUA)
 
     async def close(self):
         """Close Redis connection."""
@@ -66,50 +84,32 @@ class RateLimiter:
         minute_key = f"rate:minute:{client_key}:{current_minute}"
         day_key = f"rate:day:{client_key}:{current_day}"
 
-        # Get current counts
-        pipe = self.client.pipeline()
-        pipe.get(minute_key)
-        pipe.get(day_key)
-        results = await pipe.execute()
+        # One atomic step: check both windows, count the request only if it
+        # fits. The former read-then-increment let a burst of simultaneous
+        # requests all pass (helvetra/backend#152).
+        allowed, minute_count, day_count = await self._check_and_count(
+            keys=[minute_key, day_key], args=[minute_limit, day_limit]
+        )
 
-        minute_count = int(results[0] or 0)
-        day_count = int(results[1] or 0)
-
-        # Check minute limit
-        if minute_count >= minute_limit:
-            seconds_until_next_minute = 60 - now.second
-            return RateLimitResult(
-                allowed=False,
-                remaining=0,
-                reset_at=int(now.timestamp()) + seconds_until_next_minute,
-                retry_after=seconds_until_next_minute,
-            )
-
-        # Check day limit
-        if day_count >= day_limit:
-            # Calculate seconds until midnight
+        if not int(allowed):
+            if int(minute_count) >= minute_limit:
+                seconds_until_next_minute = 60 - now.second
+                return RateLimitResult(
+                    allowed=False,
+                    remaining=0,
+                    reset_at=int(now.timestamp()) + seconds_until_next_minute,
+                    retry_after=seconds_until_next_minute,
+                )
             midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
             next_midnight = midnight + timedelta(days=1)
-            seconds_until_midnight = int((next_midnight - now).total_seconds())
             return RateLimitResult(
                 allowed=False,
                 remaining=0,
                 reset_at=int(next_midnight.timestamp()),
-                retry_after=seconds_until_midnight,
+                retry_after=int((next_midnight - now).total_seconds()),
             )
 
-        # Increment counters
-        pipe = self.client.pipeline()
-        pipe.incr(minute_key)
-        pipe.expire(minute_key, 60)
-        pipe.incr(day_key)
-        pipe.expire(day_key, 86400)
-        await pipe.execute()
-
-        # Return remaining (use the more restrictive limit)
-        remaining_minute = minute_limit - minute_count - 1
-        remaining_day = day_limit - day_count - 1
-        remaining = min(remaining_minute, remaining_day)
+        remaining = min(minute_limit - int(minute_count), day_limit - int(day_count))
 
         return RateLimitResult(
             allowed=True,

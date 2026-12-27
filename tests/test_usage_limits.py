@@ -170,24 +170,6 @@ class TestRateLimitForSignedInUsers:
         assert response.json()["error"]["code"] == "RATE_LIMIT_EXCEEDED"
 
 
-class FakePipeline:
-    """Minimal Redis pipeline returning fixed minute and day counts."""
-
-    def __init__(self, counts):
-        self.counts = counts
-
-    def get(self, key):
-        """Queue a read (counts are fixed)."""
-
-    def incr(self, key):
-        """Queue an increment (ignored)."""
-
-    def expire(self, key, seconds):
-        """Queue an expiry (ignored)."""
-
-    async def execute(self):
-        """Return the fixed counts."""
-        return self.counts
 
 
 class TestDailyLimitReset:
@@ -201,7 +183,12 @@ class TestDailyLimitReset:
     async def test_day_limit_on_last_day_of_month(self, today):
         """Hitting the daily limit on a month's last day returns 429 data, not a crash."""
         limiter = RateLimiter()
-        limiter.client = SimpleNamespace(pipeline=lambda: FakePipeline([b"0", b"500"]))
+        limiter.client = object()
+
+        async def day_full(keys, args):
+            return [0, 0, 500]
+
+        limiter._check_and_count = day_full
 
         with patch("app.services.rate_limiter.datetime") as fake_datetime:
             fake_datetime.now.return_value = today
