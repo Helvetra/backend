@@ -29,7 +29,7 @@ cachetools==7.1.7
     # via helvetra-backend (pyproject.toml)
 cattrs==26.2.1
     # via app-store-server-library
-certifi==2026.7.22
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
@@ -45,11 +45,8 @@ cryptography==50.0.0
     #   app-store-server-library
     #   pyjwt
     #   pyopenssl
-    #   python-jose
-dnspython==2.8.0
+dnspython==2.9.2
     # via email-validator
-ecdsa==0.19.2
-    # via python-jose
 email-validator==2.3.0
     # via helvetra-backend (pyproject.toml)
 enum-compat==0.0.3
@@ -84,10 +81,6 @@ markupsafe==3.0.3
     # via mako
 psycopg2-binary==2.9.12
     # via helvetra-backend (pyproject.toml)
-pyasn1==0.6.4
-    # via
-    #   python-jose
-    #   rsa
 pycparser==3.0
     # via cffi
 pydantic==2.13.4
@@ -99,7 +92,7 @@ pydantic-core==2.46.4
     # via pydantic
 pydantic-settings==2.15.0
     # via helvetra-backend (pyproject.toml)
-pyjwt==2.13.0
+pyjwt==2.15.1
     # via
     #   helvetra-backend (pyproject.toml)
     #   app-store-server-library
@@ -109,8 +102,6 @@ python-dotenv==1.2.3
     # via
     #   pydantic-settings
     #   uvicorn
-python-jose==3.5.0
-    # via helvetra-backend (pyproject.toml)
 pyyaml==6.0.3
     # via uvicorn
 redis==8.1.0
@@ -119,12 +110,8 @@ requests==2.34.2
     # via
     #   app-store-server-library
     #   stripe
-rsa==4.9.1
-    # via python-jose
 six==1.17.0
-    # via
-    #   ecdsa
-    #   langdetect
+    # via langdetect
 sqlalchemy==2.0.52
     # via
     #   helvetra-backend (pyproject.toml)
@@ -151,7 +138,7 @@ typing-inspection==0.4.4
     #   fastapi
     #   pydantic
     #   pydantic-settings
-urllib3==2.7.0
+urllib3==2.8.1
     # via requests
 uvicorn==0.52.3
     # via helvetra-backend (pyproject.toml)

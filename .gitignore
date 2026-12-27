@@ -36,3 +36,18 @@ Thumbs.db
 # Revenue report: credentials and downloaded store reports
 .env.revenue
 .revenue_cache/
+
+# Secrets and key material, under any name (helvetra/infra#34)
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+htpasswd*
+*.sql
+*.sql.gz
+*.dump
