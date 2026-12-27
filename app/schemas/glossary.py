@@ -11,6 +11,21 @@ from pydantic import BaseModel, Field
 class GlossaryEntryIn(BaseModel):
     """An entry as the client sends it."""
 
+    model_config = {
+        "json_schema_extra": {
+            "examples": [
+                {
+                    "forms": {
+                        "de": "Gemeinderat",
+                        "fr": "conseil communal",
+                        "it": "consiglio comunale",
+                    }
+                },
+                {"forms": {"en": "Helvetra Sync"}, "keep_untranslated": True},
+            ]
+        }
+    }
+
     forms: dict[str, str] = Field(
         ...,
         max_length=20,
