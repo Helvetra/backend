@@ -492,3 +492,21 @@ class TestJwtTokens:
         rehashed = hash_refresh_token(raw)
 
         assert hashed == rehashed
+
+
+class TestPasswordLength:
+    """Passwords beyond what the hash reads are refused clearly (helvetra/backend#161)."""
+
+    def test_over_72_bytes_is_a_validation_error(self):
+        import pytest
+        from pydantic import ValidationError
+
+        from app.schemas.auth import RegisterRequest
+
+        with pytest.raises(ValidationError, match="72 bytes"):
+            RegisterRequest(email="a@example.com", password="a1" + "x" * 80)
+
+    def test_72_bytes_is_accepted(self):
+        from app.schemas.auth import RegisterRequest
+
+        assert RegisterRequest(email="a@example.com", password="a1" + "x" * 70).password

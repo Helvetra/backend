@@ -136,6 +136,8 @@ class UsagePeriod(Base):
     __table_args__ = (
         Index("ix_usage_periods_user_id", "user_id"),
         Index("ix_usage_periods_period", "user_id", "period_start", "period_end"),
+        # One period per user and month (helvetra/backend#161).
+        Index("ux_usage_periods_user_period_start", "user_id", "period_start", unique=True),
     )
 
 

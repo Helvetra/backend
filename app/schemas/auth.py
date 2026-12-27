@@ -26,6 +26,10 @@ class RegisterRequest(BaseModel):
     @classmethod
     def password_strength(cls, v: str) -> str:
         """Ensure password meets minimum security requirements."""
+        # The hashing algorithm reads at most 72 bytes; longer passwords made
+        # registration fail with a server error (helvetra/backend#161).
+        if len(v.encode()) > 72:
+            raise ValueError("Password must be at most 72 bytes (about 72 characters)")
         if not re.search(r"[A-Za-z]", v):
             raise ValueError("Password must contain at least one letter")
         if not re.search(r"\d", v):
@@ -39,7 +43,7 @@ class LoginRequest(BaseModel):
     """User login request."""
 
     email: EmailStr
-    password: str
+    password: str = Field(..., max_length=256)
     use_cookie: bool = Field(
         default=False, description="Store refresh token in HttpOnly cookie instead of body"
     )
