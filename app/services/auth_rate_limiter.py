@@ -50,6 +50,13 @@ class AuthRateLimiter:
             await self.client.aclose()
             self.client = None
 
+    async def _count(self, key: str, ttl: int) -> int:
+        """Increment a counter atomically, starting its expiry on first use."""
+        count = await self.client.incr(key)
+        if count == 1:
+            await self.client.expire(key, ttl)
+        return count
+
     async def check_login_limit(self, ip_address: str) -> AuthRateLimitResult:
         """Check if login attempt is within rate limits (5/min per IP)."""
         await self.connect()
@@ -58,7 +65,9 @@ class AuthRateLimiter:
         current_minute = now.strftime("%Y%m%d%H%M")
         key = f"auth:login:{ip_address}:{current_minute}"
 
-        count = int(await self.client.get(key) or 0)
+        # Count first, then compare: an atomic increment cannot be passed by
+        # a burst of simultaneous requests (helvetra/backend#152).
+        count = await self._count(key, 60) - 1
 
         if count >= self.LOGIN_LIMIT_PER_MINUTE:
             seconds_until_next_minute = 60 - now.second
@@ -67,9 +76,6 @@ class AuthRateLimiter:
                 remaining=0,
                 retry_after=seconds_until_next_minute,
             )
-
-        await self.client.incr(key)
-        await self.client.expire(key, 60)
 
         return AuthRateLimitResult(
             allowed=True,
@@ -84,7 +90,9 @@ class AuthRateLimiter:
         current_hour = now.strftime("%Y%m%d%H")
         key = f"auth:register:{ip_address}:{current_hour}"
 
-        count = int(await self.client.get(key) or 0)
+        # Count first, then compare: an atomic increment cannot be passed by
+        # a burst of simultaneous requests (helvetra/backend#152).
+        count = await self._count(key, 3600) - 1
 
         if count >= self.REGISTER_LIMIT_PER_HOUR:
             seconds_until_next_hour = 3600 - (now.minute * 60 + now.second)
@@ -93,9 +101,6 @@ class AuthRateLimiter:
                 remaining=0,
                 retry_after=seconds_until_next_hour,
             )
-
-        await self.client.incr(key)
-        await self.client.expire(key, 3600)
 
         return AuthRateLimitResult(
             allowed=True,
@@ -123,7 +128,21 @@ class AuthRateLimiter:
                 lockout_remaining=lockout_ttl,
             )
 
-        return AuthRateLimitResult(allowed=True, remaining=self.MAX_FAILED_ATTEMPTS)
+        # Attempts still being checked count too: simultaneous guesses each
+        # take a slot here before the password is verified, so a burst cannot
+        # exceed the limit before the first failure is recorded
+        # (helvetra/backend#152). A success clears the slots.
+        in_flight = await self._count(f"auth:inflight:{email}:{ip_address}", 30)
+        failed = int(await self.client.get(f"auth:failed:{email}:{ip_address}") or 0)
+        if failed + in_flight > self.MAX_FAILED_ATTEMPTS:
+            await self.client.decr(f"auth:inflight:{email}:{ip_address}")
+            return AuthRateLimitResult(
+                allowed=False, remaining=0, locked_out=True, lockout_remaining=30
+            )
+
+        return AuthRateLimitResult(
+            allowed=True, remaining=self.MAX_FAILED_ATTEMPTS - failed - in_flight
+        )
 
     async def record_failed_attempt(
         self, email: str, ip_address: str
@@ -134,6 +153,7 @@ class AuthRateLimiter:
         attempts_key = f"auth:failed:{email}:{ip_address}"
         lockout_key = f"auth:lockout:{email}:{ip_address}"
 
+        await self.client.decr(f"auth:inflight:{email}:{ip_address}")
         attempts = await self.client.incr(attempts_key)
         await self.client.expire(attempts_key, self.LOCKOUT_DURATION)
 
@@ -155,7 +175,9 @@ class AuthRateLimiter:
     async def clear_failed_attempts(self, email: str, ip_address: str) -> None:
         """Clear failed attempts on successful login from this IP."""
         await self.connect()
-        await self.client.delete(f"auth:failed:{email}:{ip_address}")
+        await self.client.delete(
+            f"auth:failed:{email}:{ip_address}", f"auth:inflight:{email}:{ip_address}"
+        )
 
 
 # Global auth rate limiter instance

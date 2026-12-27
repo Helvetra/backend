@@ -303,6 +303,15 @@ class AnonymousUsageTracker:
             shared=shared,
         )
 
+    async def count_model_call(self) -> int:
+        """Count one model call for today across the whole service; return today's total."""
+        await self.connect()
+        key = f"model-calls:{datetime.now(timezone.utc).strftime('%Y-%m-%d')}"
+        total = await self.client.incr(key)
+        if total == 1:
+            await self.client.expire(key, 2 * 24 * 60 * 60)
+        return int(total)
+
     async def anonymous_trial_ended(self, ip_address: str) -> bool:
         """
         Record the first anonymous use from this IP and report whether its

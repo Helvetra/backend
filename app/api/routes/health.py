@@ -3,6 +3,9 @@ Health check endpoint.
 Returns service status for monitoring and load balancer checks.
 """
 
+import asyncio
+import time
+
 import httpx
 import redis.asyncio as redis
 from fastapi import APIRouter
@@ -50,12 +53,30 @@ async def check_translation_api() -> str:
         return "error"
 
 
+# The endpoint is public and not rate limited, so its answer is computed at
+# most once per interval and shared: callers cannot make it query the
+# database, the cache and the model provider on every request
+# (helvetra/backend#153).
+HEALTH_CACHE_SECONDS = 30
+_cached: tuple[float, dict] | None = None
+_lock = asyncio.Lock()
+
+
 @router.get("/api/health")
 async def health_check() -> dict:
     """
     Return health status of the API and its dependencies.
     Used by Docker healthchecks and uptime monitoring.
     """
+    global _cached
+    async with _lock:
+        if _cached is None or time.monotonic() - _cached[0] > HEALTH_CACHE_SECONDS:
+            _cached = (time.monotonic(), await _compute_health())
+        return _cached[1]
+
+
+async def _compute_health() -> dict:
+    """Check every dependency once and summarise."""
     db_status = await check_database()
     redis_status = await check_redis()
     translation_status = await check_translation_api()

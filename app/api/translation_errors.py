@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.services.subscription import UsageReservation, release_usage
 from app.services.translation import (
+    ModelCapacityError,
     TranslationIncompleteError,
     TranslationTimeoutError,
     TranslationValidationError,
@@ -66,6 +67,21 @@ async def translate_or_http_error(coro):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"code": e.code, "message": message},
+        )
+    except ModelCapacityError as e:
+        # The service's own limits on model use, not the provider's.
+        logger.warning("Model capacity reached: %s", e)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "UPSTREAM_BUSY",
+                "message": (
+                    "The translation service is busy right now. "
+                    "Please try again in a few seconds."
+                ),
+                "retry_after": UPSTREAM_BUSY_RETRY_AFTER_SECONDS,
+            },
+            headers={"Retry-After": str(UPSTREAM_BUSY_RETRY_AFTER_SECONDS)},
         )
     except httpx.HTTPStatusError as e:
         if e.response.status_code != 429:

@@ -152,6 +152,7 @@ class TestRegisterEndpoint:
         # Mock: existing user found
         mock_result = MagicMock()
         mock_result.scalar_one_or_none.return_value = mock_user
+        mock_result.scalars.return_value.all.return_value = [mock_user]
         mock_db.execute.return_value = mock_result
 
         response = client.post("/api/v1/auth/register", json=valid_register)
@@ -210,6 +211,7 @@ class TestLoginEndpoint:
         # First call returns user, second returns None (no subscription yet)
         mock_result_user = MagicMock()
         mock_result_user.scalar_one_or_none.return_value = mock_user
+        mock_result_user.scalars.return_value.all.return_value = [mock_user]
         mock_result_sub = MagicMock()
         mock_result_sub.scalar_one_or_none.return_value = None
         # user lookup, subscription lookup, user lock, second lookup under lock
@@ -368,6 +370,7 @@ class TestMeEndpoint:
         # First call returns user (for auth), second returns None (no subscription)
         mock_result_user = MagicMock()
         mock_result_user.scalar_one_or_none.return_value = mock_user
+        mock_result_user.scalars.return_value.all.return_value = [mock_user]
         mock_result_sub = MagicMock()
         mock_result_sub.scalar_one_or_none.return_value = None
         # user lookup, subscription lookup, user lock, second lookup under lock
@@ -492,3 +495,21 @@ class TestJwtTokens:
         rehashed = hash_refresh_token(raw)
 
         assert hashed == rehashed
+
+
+class TestPasswordLength:
+    """Passwords beyond what the hash reads are refused clearly (helvetra/backend#161)."""
+
+    def test_over_72_bytes_is_a_validation_error(self):
+        import pytest
+        from pydantic import ValidationError
+
+        from app.schemas.auth import RegisterRequest
+
+        with pytest.raises(ValidationError, match="72 bytes"):
+            RegisterRequest(email="a@example.com", password="a1" + "x" * 80)
+
+    def test_72_bytes_is_accepted(self):
+        from app.schemas.auth import RegisterRequest
+
+        assert RegisterRequest(email="a@example.com", password="a1" + "x" * 70).password

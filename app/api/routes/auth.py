@@ -3,6 +3,8 @@ Authentication endpoints.
 Handles user registration, login, token refresh, and logout.
 """
 
+import asyncio
+
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,8 +27,10 @@ from app.schemas.auth import (
 )
 from app.services.audit_log import AuthEvent, log_auth_event
 from app.services.auth import (
+    burn_password_check,
     create_access_token,
     create_refresh_token,
+    find_user_by_email,
     get_refresh_token_expiry,
     hash_password,
     hash_refresh_token,
@@ -76,9 +80,8 @@ async def register(
             headers={"Retry-After": str(rate_result.retry_after)},
         )
 
-    # Check if email already exists
-    result = await db.execute(select(User).where(User.email == request.email))
-    if result.scalar_one_or_none():
+    # Check if email already exists, whatever its upper and lower case
+    if await find_user_by_email(db, request.email):
         log_auth_event(
             AuthEvent.REGISTER_FAILED,
             client_ip,
@@ -91,10 +94,10 @@ async def register(
             detail="Email already registered",
         )
 
-    # Create user
+    # Create user. Addresses are stored in lower case (helvetra/backend#151).
     user = User(
-        email=request.email,
-        password_hash=hash_password(request.password),
+        email=request.email.lower(),
+        password_hash=await asyncio.to_thread(hash_password, request.password),
     )
     db.add(user)
     await db.flush()
@@ -205,10 +208,12 @@ async def login(
             headers={"Retry-After": str(lockout_result.lockout_remaining)},
         )
 
-    result = await db.execute(select(User).where(User.email == request.email))
-    user = result.scalar_one_or_none()
+    user = await find_user_by_email(db, request.email)
 
     if not user or not user.password_hash:
+        # Take as long as a real check, so the answer time does not reveal
+        # whether the address has an account (helvetra/backend#151).
+        await asyncio.to_thread(burn_password_check, request.password)
         # Record failed attempt for brute force protection
         failed_result = await auth_rate_limiter.record_failed_attempt(request.email, client_ip)
         log_auth_event(
@@ -223,7 +228,9 @@ async def login(
             detail="Invalid email or password",
         )
 
-    if not verify_password(request.password, user.password_hash):
+    # Hashing takes about a quarter of a second; off the event loop so other
+    # requests are not held up (helvetra/backend#155).
+    if not await asyncio.to_thread(verify_password, request.password, user.password_hash):
         # Record failed attempt for brute force protection
         failed_result = await auth_rate_limiter.record_failed_attempt(request.email, client_ip)
         log_auth_event(
@@ -487,33 +494,22 @@ async def resend_verification(
     """Resend verification email to user."""
     from app.services.email_verification import can_resend_verification, send_verification_email
 
-    # Find user by email
-    result = await db.execute(select(User).where(User.email == request.email))
-    user = result.scalar_one_or_none()
+    # The answer is the same whether the address has an account, is already
+    # verified, or was sent a link a moment ago, so it reveals nothing about
+    # the address (helvetra/backend#151). A link is sent only when useful.
+    answer = MessageResponse(
+        success=True,
+        message="If this address has an unverified account, a verification link is on its way",
+    )
+    user = await find_user_by_email(db, request.email)
+    if not user or user.email_verified:
+        return answer
 
-    # Always return success to prevent email enumeration
-    if not user:
-        return MessageResponse(
-            success=True, message="If the email exists, a verification link has been sent"
-        )
+    can_resend, _ = await can_resend_verification(db, user.id)
+    if can_resend:
+        await send_verification_email(db, user, request.locale)
 
-    # Already verified
-    if user.email_verified:
-        return MessageResponse(success=True, message="Email is already verified")
-
-    # Check rate limit
-    can_resend, retry_after = await can_resend_verification(db, user.id)
-    if not can_resend:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=f"Please wait {retry_after} seconds before requesting another email",
-            headers={"Retry-After": str(retry_after)},
-        )
-
-    # Send verification email
-    await send_verification_email(db, user, request.locale)
-
-    return MessageResponse(success=True, message="Verification email sent")
+    return answer
 
 
 @router.delete("/account", response_model=MessageResponse)
@@ -529,21 +525,37 @@ async def delete_account(
     Cancels any active subscription before deletion.
     """
     from app.models.subscription import SubscriptionSource, SubscriptionStatus
-    from app.services.stripe_service import cancel_stripe_subscription
+    from app.services.stripe_service import (
+        cancel_all_customer_subscriptions,
+        cancel_stripe_subscription,
+    )
 
     client_ip = get_client_ip(http_request)
     user_agent = get_user_agent(http_request)
 
-    # Get user's subscription to check for active payment subscription
-    from app.services.subscription import get_or_create_subscription
+    # Stop all billing before the account goes: every subscription of the
+    # payment customer, consumer and API alike. If that fails the account is
+    # kept, so nobody is charged for an account that no longer exists
+    # (helvetra/backend#156). Subscriptions bought in the App Store can only
+    # be cancelled by the user in their Apple account.
+    if current_user.stripe_customer_id:
+        if not await cancel_all_customer_subscriptions(current_user.stripe_customer_id):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "Your subscription could not be cancelled right now, so the account "
+                    "was not deleted. Please try again in a few minutes."
+                ),
+            )
+    else:
+        from app.services.subscription import get_or_create_subscription
 
-    subscription = await get_or_create_subscription(db, current_user.id)
-
-    # Cancel active subscription on the relevant provider. Legacy
-    # PAYREXX rows (status set to CANCELLED in the 2026-05-13 cleanup)
-    # are skipped; no new ones can be created.
-    if subscription.status == SubscriptionStatus.ACTIVE and subscription.external_id:
-        if subscription.source == SubscriptionSource.STRIPE:
+        subscription = await get_or_create_subscription(db, current_user.id)
+        if (
+            subscription.status == SubscriptionStatus.ACTIVE
+            and subscription.external_id
+            and subscription.source == SubscriptionSource.STRIPE
+        ):
             await cancel_stripe_subscription(subscription.external_id)
 
     # Log the deletion event before deleting
@@ -605,8 +617,7 @@ async def apple_sign_in(
         # an attacker who controls an unverified local-account email could
         # piggy-back any Apple Sign-In that maps to the same address.
         # See helvetra/backend#104.
-        result = await db.execute(select(User).where(User.email == apple_user.email))
-        user = result.scalar_one_or_none()
+        user = await find_user_by_email(db, apple_user.email)
         if user:
             if not (apple_user.email_verified and user.email_verified):
                 log_auth_event(

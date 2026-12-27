@@ -33,6 +33,12 @@ class AuthEvent(str, Enum):
     RATE_LIMITED = "rate_limited"
 
 
+def mask_email(email: str) -> str:
+    """Shorten an email address for logs: first two characters and the domain."""
+    local, _, domain = email.partition("@")
+    return f"{local[:2]}***@{domain}" if domain else "***"
+
+
 def log_auth_event(
     event: AuthEvent,
     ip_address: str,
@@ -44,12 +50,7 @@ def log_auth_event(
     Log an authentication event.
     Never logs passwords or tokens.
     """
-    # Mask email for privacy (show first 2 chars and domain)
-    masked_email = None
-    if email:
-        parts = email.split("@")
-        if len(parts) == 2:
-            masked_email = f"{parts[0][:2]}***@{parts[1]}"
+    masked_email = mask_email(email) if email else None
 
     log_data = {
         "timestamp": datetime.now(timezone.utc).isoformat(),

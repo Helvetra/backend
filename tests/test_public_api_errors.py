@@ -134,3 +134,14 @@ class TestPublicApiErrors:
 
         assert response.status_code == 200
         released.assert_not_awaited()
+
+
+def test_docs_load_viewers_from_this_domain():
+    """The documentation pages use no third-party scripts (helvetra/backend#168)."""
+    client = TestClient(app)
+    for path in ("/api/public/v1/docs", "/api/public/v1/redoc"):
+        html = client.get(path).text
+        assert "cdn.jsdelivr.net" not in html and "fonts.googleapis" not in html
+    for asset in ("swagger-ui-bundle.js", "swagger-ui.css", "redoc.standalone.js"):
+        assert client.get(f"/api/public/v1/docs-assets/{asset}").status_code == 200
+    assert client.get("/api/public/v1/docs-assets/README.md").status_code == 200

@@ -7,6 +7,7 @@ across price rotations), creates B2B Checkout sessions with metered
 billing, and reports per-translation meter events.
 """
 
+import asyncio
 import logging
 import time
 import uuid
@@ -213,7 +214,8 @@ async def report_translation_meter_event(
 
     try:
         stripe.api_key = settings.stripe_secret_key
-        stripe.billing.MeterEvent.create(**payload)
+        # The SDK call blocks; run it off the event loop (helvetra/backend#155).
+        await asyncio.to_thread(stripe.billing.MeterEvent.create, **payload)
     except stripe.StripeError as e:
         # Never block the translation response on meter reporting.
         logger.error(

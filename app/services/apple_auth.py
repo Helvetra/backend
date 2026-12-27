@@ -3,6 +3,7 @@ Apple Sign-In authentication service.
 Validates Apple identity tokens and manages Apple ID user accounts.
 """
 
+import asyncio
 import logging
 import time
 from dataclasses import dataclass
@@ -62,14 +63,16 @@ async def _fetch_apple_keys() -> dict | None:
         return _apple_keys  # Return cached keys if available
 
 
+# One client for the whole process, so its key cache is actually reused.
+# A client per request fetched Apple's keys on every sign-in attempt
+# (helvetra/backend#155).
+_jwk_client = PyJWKClient(APPLE_KEYS_URL, cache_keys=True, timeout=10)
+
+
 def _get_signing_key(token: str) -> object | None:
     """Pull the RSA public key for an Apple identity token via PyJWKClient."""
     try:
-        # PyJWKClient handles its own JWKS fetch + cache (24h default).
-        # We keep the _fetch_apple_keys helper around for `refresh_apple_keys`
-        # which is exposed for ops use.
-        jwk_client = PyJWKClient(APPLE_KEYS_URL, cache_keys=True)
-        return jwk_client.get_signing_key_from_jwt(token).key
+        return _jwk_client.get_signing_key_from_jwt(token).key
     except PyJWTError as e:
         logger.warning(f"Apple identity token: no signing key match ({e})")
         return None
@@ -83,7 +86,8 @@ async def validate_identity_token(identity_token: str) -> AppleUser | None:
     Validate an Apple Sign-In identity token (JWT).
     Returns AppleUser if valid, None if invalid.
     """
-    key = _get_signing_key(identity_token)
+    # The lookup may fetch Apple's keys over the network and blocks.
+    key = await asyncio.to_thread(_get_signing_key, identity_token)
     if key is None:
         return None
 

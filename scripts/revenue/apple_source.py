@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 import httpx
-from jose import jwt
+import jwt
 
 REPORTS_URL = "https://api.appstoreconnect.apple.com/v1/salesReports"
 REPORT_VERSION = "1_3"

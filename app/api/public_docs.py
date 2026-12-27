@@ -10,12 +10,14 @@ OpenAPI generator and Swagger UI / ReDoc pages under
 `/api/public/v1/*`.
 """
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI
 from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 PUBLIC_API_PREFIX = "/api/public/v1"
 PUBLIC_API_TAG = "Public API"
@@ -95,12 +97,20 @@ def install_public_docs(app: FastAPI) -> None:
         """Return the filtered public OpenAPI schema."""
         return JSONResponse(_build_public_openapi_schema(app))
 
+    # The viewers' scripts are served from this domain rather than a public
+    # CDN: they run on helvetra.ch, where the session lives
+    # (helvetra/backend#168).
+    assets = f"{PUBLIC_API_PREFIX}/docs-assets"
+
     @router.get("/docs", response_class=HTMLResponse)
     async def public_swagger() -> HTMLResponse:
         """Serve Swagger UI for the public API."""
         return get_swagger_ui_html(
             openapi_url=PUBLIC_OPENAPI_PATH,
             title="Helvetra Public API — Reference",
+            swagger_js_url=f"{assets}/swagger-ui-bundle.js",
+            swagger_css_url=f"{assets}/swagger-ui.css",
+            swagger_favicon_url="/favicon.ico",
         )
 
     @router.get("/redoc", response_class=HTMLResponse)
@@ -109,6 +119,14 @@ def install_public_docs(app: FastAPI) -> None:
         return get_redoc_html(
             openapi_url=PUBLIC_OPENAPI_PATH,
             title="Helvetra Public API — Reference",
+            redoc_js_url=f"{assets}/redoc.standalone.js",
+            redoc_favicon_url="/favicon.ico",
+            with_google_fonts=False,
         )
 
     app.include_router(router)
+    app.mount(
+        assets,
+        StaticFiles(directory=Path(__file__).parent.parent / "static" / "docs"),
+        name="public-docs-assets",
+    )
